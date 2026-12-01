@@ -6,6 +6,7 @@ from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.gradients.spsa import spsa_gradient, spsa_perturbation_schedule
+from AriaQuanta.qml.gradients.natural_gradient import natural_gradient as _natural_gradient
 from AriaQuanta.qml.training.loss import Loss
 from AriaQuanta.qml.training.optimizer import Optimizer
 from AriaQuanta.qml.models.qnn import QNN
@@ -52,6 +53,11 @@ from AriaQuanta.qml._shared import validate_X, validate_y
 # chain rule here: [1]-[3] above are not used at all, and a Loss without gradient() trains
 # fine. The price is a noisy gradient estimate, which is why it is meant to be paired with the
 # decaying-step-size AriaQuanta.qml.training.optimizer.SPSA.
+#
+# natural_gradient=True adds one more step between the gradient and the optimizer: the batch
+# gradient is preconditioned with the batch-averaged Fubini-Study metric of the QNN
+# (qnn.metric_sample), i.e. replaced by (g + lambda I)^{-1} grad. It works with either
+# gradient_method and any Optimizer (plain GradientDescent gives textbook QNG).
 # -------------------------------------------------------------------------------------------
 
 
@@ -193,16 +199,23 @@ class VQC:
                     optimizer steps as spsa_c / (k + 1) ** spsa_gamma -- Spall's schedule, see
                     qml.gradients.spsa_perturbation_schedule). Ignored otherwise.
     :param spsa_gamma: Decay exponent of that schedule (Spall's recommendation: 0.101).
+    :param natural_gradient: If True, fit() replaces every batch gradient by its quantum natural gradient
+                    (g + qng_regularization * I)^{-1} grad, with g the Fubini-Study metric of the QNN averaged over
+                    the batch (exact, statevector based). Costs 2 extra circuit runs per parametrized gate per
+                    sample per step; the ansatz may only contain RX/RY/RZ/RXX/RYY/RZZ trainable gates
+                    (see qml.gradients.natural_gradient). Use a plain GradientDescent optimizer for textbook QNG.
+    :param qng_regularization: Tikhonov term lambda > 0 of the natural-gradient solve. Ignored if natural_gradient is False.
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
                  observable: Union[Hamiltonian, Sequence[Hamiltonian]], loss: Loss, optimizer: Optimizer,
                  num_of_iter_measure: int = 200, output_map: Optional[OutputMap] = None,
                  initial_params: Optional[Union[List[float], np.ndarray]] = None,
                  random_state: Optional[int] = None, gradient_method: str = 'parameter_shift',
-                 spsa_c: float = 0.2, spsa_gamma: float = 0.101) -> None:
+                 spsa_c: float = 0.2, spsa_gamma: float = 0.101,
+                 natural_gradient: bool = False, qng_regularization: float = 1e-3) -> None:
 
         self._check_init(loss, optimizer, output_map)
-        self._check_gradient_options(gradient_method, spsa_c, spsa_gamma)
+        self._check_gradient_options(gradient_method, spsa_c, spsa_gamma, qng_regularization)
 
         self.qnn = QNN(feature_map, ansatz, observable, num_of_iter_measure=num_of_iter_measure,
                        initial_params=initial_params, random_state=random_state)
@@ -212,6 +225,8 @@ class VQC:
         self.gradient_method = gradient_method
         self.spsa_c = spsa_c
         self.spsa_gamma = spsa_gamma
+        self.natural_gradient = natural_gradient
+        self.qng_regularization = qng_regularization
         self._optimizer_steps = 0      # optimizer updates taken so far (all fit() calls) -- indexes the SPSA c_k schedule
 
         if isinstance(self.output_map, SoftmaxOutputMap) and self.num_of_outputs < 2:
@@ -364,6 +379,9 @@ class VQC:
                     losses.append(l)
 
                 batch_grad = np.mean(grads, axis=0)
+                if self.natural_gradient:
+                    batch_metric = np.mean([self.qnn.metric_sample(X[i]) for i in batch_idx], axis=0)
+                    batch_grad = _natural_gradient(batch_grad, batch_metric, regularization=self.qng_regularization)
                 new_params = self.optimizer.step(self.ansatz.params_values, batch_grad)
                 self.ansatz.set_params_values(new_params)
                 self._optimizer_steps += 1
@@ -428,13 +446,15 @@ class VQC:
 
     # ------------------------------------------------------------
     @staticmethod
-    def _check_gradient_options(gradient_method, spsa_c, spsa_gamma) -> None:
+    def _check_gradient_options(gradient_method, spsa_c, spsa_gamma, qng_regularization) -> None:
         if gradient_method not in ('parameter_shift', 'spsa'):
             raise ValueError("'gradient_method' must be 'parameter_shift' or 'spsa', got {!r}.".format(gradient_method))
         if spsa_c <= 0:
             raise ValueError("'spsa_c' must be positive, got {}.".format(spsa_c))
         if spsa_gamma <= 0:
             raise ValueError("'spsa_gamma' must be positive, got {}.".format(spsa_gamma))
+        if qng_regularization <= 0:
+            raise ValueError("'qng_regularization' must be positive, got {}.".format(qng_regularization))
 
     @staticmethod
     def _check_init(loss, optimizer, output_map) -> None:

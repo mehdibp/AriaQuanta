@@ -6,6 +6,7 @@ from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.algorithms.eigen_solver import find_expectation_value
 from AriaQuanta.qml.gradients.parameter_shift import parameter_shift_jacobian
+from AriaQuanta.qml.gradients.natural_gradient import fubini_study_metric
 from AriaQuanta.qml._shared import validate_X
 
 
@@ -30,6 +31,9 @@ from AriaQuanta.qml._shared import validate_X
 # Pauli strings is measured once (every Z-type string shares one Z-basis simulation), so a
 # multi-class model with Z0, Z1, Z2 readouts costs the same number of circuit evaluations as a
 # single-observable one.
+#
+# metric() is the Fubini-Study metric tensor of the state the model prepares (feature map + ansatz),
+# the ingredient of quantum natural gradient -- see AriaQuanta.qml.gradients.natural_gradient.
 #
 # backward() is exact via parameter-shift *only* because forward() returns raw observable
 # expectation values (sinusoidal in each ansatz parameter) -- never a loss composed with one.
@@ -107,6 +111,16 @@ class QNN:
         return np.array([self.backward_sample(x) for x in X])
 
 
+    def metric(self, X: np.ndarray) -> np.ndarray:
+        """
+        Fubini-Study metric tensor of the state prepared for every sample, with respect to the
+        weights. Shape (n_samples, P, P). Exact (statevector based, no shot noise); 2 circuit
+        runs per parametrized gate per sample.
+        """
+        X = validate_X(X)
+        return np.array([self.metric_sample(x) for x in X])
+
+
     # ------------------------------------------------------------
     def forward_sample(self, x: np.ndarray) -> np.ndarray:
         """The K raw observable expectation values of ONE sample, shape (K,) -- from a single merged measurement."""
@@ -118,6 +132,11 @@ class QNN:
     def backward_sample(self, x: np.ndarray) -> np.ndarray:
         """Jacobian d(forward_sample(x))/d(weights) of ONE sample, shape (K, P). The ansatz is left bound to its current weights."""
         return parameter_shift_jacobian(self.ansatz, lambda _ansatz: self.forward_sample(x))
+
+
+    def metric_sample(self, x: np.ndarray) -> np.ndarray:
+        """Fubini-Study metric tensor of the state prepared for ONE sample, shape (P, P). The ansatz is left bound to its current weights."""
+        return fubini_study_metric(self.ansatz, lambda _ansatz: self._build_circuit_for(x).run())
 
 
     # ------------------------------------------------------------
@@ -196,4 +215,5 @@ class QNN:
             raise TypeError("'num_of_iter_measure' must be an int, got {}.".format(type(num_of_iter_measure).__name__))
         if num_of_iter_measure < 1:
             raise ValueError("'num_of_iter_measure' must be at least 1, got {}.".format(num_of_iter_measure))
+
 

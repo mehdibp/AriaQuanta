@@ -8,3 +8,8 @@ from .spsa import (
     spsa_gradient,
     spsa_perturbation_schedule,
 )
+
+from .natural_gradient import (
+    fubini_study_metric,
+    natural_gradient,
+)
