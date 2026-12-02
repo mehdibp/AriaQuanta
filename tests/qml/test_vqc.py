@@ -5,6 +5,7 @@ import pytest
 
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.models.qnn import QNN
+from AriaQuanta.qml.models.gradient_methods import SPSAGradient
 from AriaQuanta.qml.models.vqc import VQC, IdentityOutputMap, ZToProbabilityOutputMap, SoftmaxOutputMap
 from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss, BinaryCrossEntropyLoss, MSELoss, HingeLoss
 from AriaQuanta.qml.training.optimizer import Adam, GradientDescent
@@ -107,8 +108,8 @@ def test_spsa_path_reports_the_same_loss_and_restores_parameters(ry_cx_ansatz, r
     make = lambda method: VQC(ry_feature_map(N), ry_cx_ansatz(N, REPS), three_observables, CategoricalCrossEntropyLoss(), Adam(),
                               output_map=SoftmaxOutputMap(SCALE), initial_params=theta0, num_of_iter_measure=10, gradient_method=method)
     _, loss_ps = make('parameter_shift')._gradient_for_sample(sample, 2)
-    spsa_model = make('spsa')
-    g, loss_spsa = spsa_model._gradient_for_sample(sample, 2, spsa_seed=0)
+    spsa_model = make(SPSAGradient(seed=0))
+    g, loss_spsa = spsa_model._gradient_for_sample(sample, 2)
     assert g.shape == theta0.shape
     assert loss_spsa == pytest.approx(loss_ps)
     np.testing.assert_allclose(spsa_model.ansatz.params_values, theta0)
@@ -232,8 +233,13 @@ def test_input_shapes_are_validated(multiclass_vqc, toy_data):
     with pytest.raises(ValueError):
         multiclass_vqc.fit(X, y, epochs=0)
 
-def test_invalid_gradient_options(ry_cx_ansatz, ry_feature_map):
-    for kwargs in (dict(gradient_method='adjoint'), dict(spsa_c=0.0), dict(spsa_gamma=-1.0)):
-        with pytest.raises(ValueError):
-            VQC(ry_feature_map(N), ry_cx_ansatz(N, REPS), Hamiltonian([('Z0', 1.0)]), MSELoss(), Adam(), **kwargs)
-
+def test_invalid_gradient_method_and_transform(ry_cx_ansatz, ry_feature_map):
+    make = lambda **kwargs: VQC(ry_feature_map(N), ry_cx_ansatz(N, REPS), Hamiltonian([('Z0', 1.0)]), MSELoss(), Adam(), **kwargs)
+    with pytest.raises(ValueError):
+        make(gradient_method='adjoint')                   # unknown name
+    with pytest.raises(TypeError):
+        make(gradient_method=3)
+    with pytest.raises(TypeError):
+        make(gradient_transform='natural')
+    with pytest.raises(TypeError):
+        make(gradient_transform=[object()])

@@ -5,11 +5,10 @@ from AriaQuanta._utils import np
 from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
-from AriaQuanta.qml.gradients.spsa import spsa_gradient, spsa_perturbation_schedule
-from AriaQuanta.qml.gradients.natural_gradient import natural_gradient as _natural_gradient
 from AriaQuanta.qml.training.loss import Loss
 from AriaQuanta.qml.training.optimizer import Optimizer
 from AriaQuanta.qml.models.qnn import QNN
+from AriaQuanta.qml.models.gradient_methods import GradientMethod, GradientTransform, get_gradient_method
 from AriaQuanta.qml.models.persistence import save_params, load_params, read_params
 from AriaQuanta.qml._shared import validate_X, validate_y
 
@@ -27,37 +26,11 @@ from AriaQuanta.qml._shared import validate_X, validate_y
 #   -> optimizer     -- AriaQuanta.qml.training.optimizer.Optimizer, stepped using the
 #                       CHAIN-RULE gradient below.
 #
-# The gradient VQC.fit() uses, for one sample (x, y_true), with K outputs and P parameters:
-#
-#   D = d(raw)/d(theta)    = qnn.backward_sample(x)                                (K, P)   -- [1]
-#   J = d(output)/d(raw)   = output_map.jacobian(raw)                              (K, K)   -- [2]
-#   g = d(loss)/d(output)  = loss.gradient(output, y_true)                         (K,)     -- [3]
-#   d(loss)/d(theta)       = g @ J @ D                                             (P,)     (chain rule)
-#
-# For a single observable K = 1 and everything collapses to the scalar chain rule (J is the 1x1
-# matrix [output_map.derivative(raw)]). For an elementwise OutputMap J is diagonal; for softmax
-# it is the full matrix  scale * (diag(s) - s s^T).
-#
-# [1] is exact via parameter-shift *only* because the QNN returns the raw observable expectation
-# values (sinusoidal in each ansatz parameter) -- never the loss value itself. Composing
-# loss(prediction(theta)) and parameter-shifting *that* directly is mathematically wrong, not
-# merely imprecise: it silently returns a different, unrelated quantity (see
-# AriaQuanta.qml.gradients.parameter_shift's docstring for the analytic proof). This is exactly
-# why every Loss exposes gradient() as a first-class method, and why this file -- not
-# qml.gradients, qml.training or the QNN -- is where that composition is allowed to happen.
-#
-# gradient_method='spsa' selects a second, structurally different path: spsa_gradient perturbs
-# every parameter simultaneously and evaluates the *full* loss at theta +/- c_k*delta -- 2
-# evaluations per sample regardless of parameter count (plus one more to report the loss).
-# It does not rely on the sinusoidal structure of a raw expectation value, so there is no
-# chain rule here: [1]-[3] above are not used at all, and a Loss without gradient() trains
-# fine. The price is a noisy gradient estimate, which is why it is meant to be paired with the
-# decaying-step-size AriaQuanta.qml.training.optimizer.SPSA.
-#
-# natural_gradient=True adds one more step between the gradient and the optimizer: the batch
-# gradient is preconditioned with the batch-averaged Fubini-Study metric of the QNN
-# (qnn.metric_sample), i.e. replaced by (g + lambda I)^{-1} grad. It works with either
-# gradient_method and any Optimizer (plain GradientDescent gives textbook QNG).
+# How the gradient of the loss is obtained is NOT decided in this file. VQC.fit() asks a
+# GradientMethod (gradient_methods.py: 'parameter_shift' -- the exact chain rule through the QNN
+# Jacobian, the output map and the loss; 'spsa'; ...) for one sample's gradient, averages them over
+# the batch, lets an optional chain of GradientTransforms reshape the result (e.g. NaturalGradient),
+# and hands it to the optimizer. Adding a method or a transform therefore never touches this file.
 # -------------------------------------------------------------------------------------------
 
 
@@ -187,47 +160,29 @@ class VQC:
                     uniform-random draw in [-pi, pi) (seeded by random_state).
     :param random_state: Seeds the default random initial_params draw. Ignored if
                     initial_params is given explicitly.
-    :param gradient_method: How fit() obtains d(loss)/d(theta):
-                    'parameter_shift' (default) -- exact chain rule: QNN Jacobian x output_map.jacobian()
-                        x loss.gradient(). 2*n_params + 1 circuit evaluations per sample (independent
-                        of K); the loss must implement gradient().
-                    'spsa' -- SPSA estimate of the full loss's gradient. 3 evaluations per
-                        sample regardless of n_params; works with any Loss (gradient() not
-                        needed). Noisy by design: pair it with qml.training.SPSA (decaying
-                        step size) and use batch_size > 1 so the batch average smooths it.
-    :param spsa_c: Starting perturbation magnitude for gradient_method='spsa' (decays across
-                    optimizer steps as spsa_c / (k + 1) ** spsa_gamma -- Spall's schedule, see
-                    qml.gradients.spsa_perturbation_schedule). Ignored otherwise.
-    :param spsa_gamma: Decay exponent of that schedule (Spall's recommendation: 0.101).
-    :param natural_gradient: If True, fit() replaces every batch gradient by its quantum natural gradient
-                    (g + qng_regularization * I)^{-1} grad, with g the Fubini-Study metric of the QNN averaged over
-                    the batch (exact, statevector based). Costs 2 extra circuit runs per parametrized gate per
-                    sample per step; the ansatz may only contain RX/RY/RZ/RXX/RYY/RZZ trainable gates
-                    (see qml.gradients.natural_gradient). Use a plain GradientDescent optimizer for textbook QNG.
-    :param qng_regularization: Tikhonov term lambda > 0 of the natural-gradient solve. Ignored if natural_gradient is False.
+    :param gradient_method: How fit() obtains d(loss)/d(theta) for one sample: a GradientMethod instance, or the name of a
+                    registered one ('parameter_shift' (default) -- exact chain rule, needs a Loss with gradient();
+                    'spsa' -- noisy 3-evaluations-per-sample estimate of the full loss's gradient). To configure a method,
+                    pass an instance, e.g. SPSAGradient(c=0.1, seed=0). See gradient_methods.py.
+    :param gradient_transform: Optional GradientTransform (or list of them, applied in order) reshaping every batch
+                    gradient before it reaches the optimizer, e.g. NaturalGradient(regularization=1e-3).
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
                  observable: Union[Hamiltonian, Sequence[Hamiltonian]], loss: Loss, optimizer: Optimizer,
                  num_of_iter_measure: int = 200, output_map: Optional[OutputMap] = None,
                  initial_params: Optional[Union[List[float], np.ndarray]] = None,
-                 random_state: Optional[int] = None, gradient_method: str = 'parameter_shift',
-                 spsa_c: float = 0.2, spsa_gamma: float = 0.101,
-                 natural_gradient: bool = False, qng_regularization: float = 1e-3) -> None:
+                 random_state: Optional[int] = None, gradient_method: Union[str, GradientMethod] = 'parameter_shift',
+                 gradient_transform: Optional[Union[GradientTransform, Sequence[GradientTransform]]] = None) -> None:
 
         self._check_init(loss, optimizer, output_map)
-        self._check_gradient_options(gradient_method, spsa_c, spsa_gamma, qng_regularization)
+        self.gradient_method = self._resolve_gradient_method(gradient_method)
+        self.gradient_transforms: List[GradientTransform] = self._resolve_gradient_transforms(gradient_transform)
 
         self.qnn = QNN(feature_map, ansatz, observable, num_of_iter_measure=num_of_iter_measure,
                        initial_params=initial_params, random_state=random_state)
         self.loss = loss
         self.optimizer = optimizer
         self.output_map = output_map if output_map is not None else IdentityOutputMap()
-        self.gradient_method = gradient_method
-        self.spsa_c = spsa_c
-        self.spsa_gamma = spsa_gamma
-        self.natural_gradient = natural_gradient
-        self.qng_regularization = qng_regularization
-        self._optimizer_steps = 0      # optimizer updates taken so far (all fit() calls) -- indexes the SPSA c_k schedule
 
         if isinstance(self.output_map, SoftmaxOutputMap) and self.num_of_outputs < 2:
             raise ValueError("SoftmaxOutputMap needs at least 2 observables (one per class), got {}.".format(self.num_of_outputs))
@@ -266,46 +221,10 @@ class VQC:
         return self.loss(y_pred, y_true)
 
     # ------------------------------------------------------------
-    def _gradient_for_sample(self, x: np.ndarray, y_true: np.ndarray, spsa_c: Optional[float] = None,
-                              spsa_seed: Optional[int] = None) -> Tuple[np.ndarray, float]:
-        """d(loss)/d(theta) for one sample, via self.gradient_method (see module docstring). Returns (gradient, loss_value)"""
+    def _gradient_for_sample(self, x: np.ndarray, y_true: np.ndarray) -> Tuple[np.ndarray, float]:
+        """d(loss)/d(theta) for one sample, via self.gradient_method. Returns (gradient, loss_value)"""
         y_true = np.atleast_1d(np.asarray(y_true, dtype=float))      # one sample's target: (1,) for a scalar/label, (K,) for one-hot/multi-output
-        if self.gradient_method == 'spsa':
-            return self._gradient_spsa(x, y_true, spsa_c if spsa_c is not None else self.spsa_c, spsa_seed)
-        return self._gradient_parameter_shift(x, y_true)
-
-    def _gradient_spsa(self, x: np.ndarray, y_true: np.ndarray, c: float, seed: Optional[int]) -> Tuple[np.ndarray, float]:
-        """SPSA estimate of the full loss's gradient: no chain rule, so no loss.gradient()/output_map.jacobian()."""
-
-        def loss_fn(_ansatz: Ansatz) -> float:        # spsa_gradient rebinds self.ansatz in place, which is what the QNN evaluates
-            output = self.output_map.forward(self.qnn.forward_sample(x))
-            return float(self.loss(output, y_true))
-
-        gradient = spsa_gradient(self.ansatz, loss_fn, c=c, seed=seed)
-        return gradient, loss_fn(self.ansatz)     # one extra evaluation, at the unperturbed point, for the reported loss
-
-    def _gradient_parameter_shift(self, x: np.ndarray, y_true: np.ndarray) -> Tuple[np.ndarray, float]:
-        """The exact chain-rule gradient of self.loss for one sample (see the module docstring)."""
-        raw = self.qnn.forward_sample(x)                                        # (K,)
-        d_raw_d_theta = self.qnn.backward_sample(x)                             # (K, P)
-
-        output = self.output_map.forward(raw)                                   # (K,)
-        d_output_d_raw = self.output_map.jacobian(raw)                          # (K, K)
-
-        try:
-            d_loss_d_output = np.asarray(self.loss.gradient(output, y_true), dtype=float).reshape(-1)   # (K,)
-        except NotImplementedError:
-            raise NotImplementedError(
-                "{} does not implement an analytic gradient(), so it cannot be used to train "
-                "a VQC -- differentiating loss(prediction) directly via parameter-shift is "
-                "mathematically incorrect (see AriaQuanta.qml.gradients.parameter_shift_"
-                "gradient's docstring). Choose a loss that implements gradient(), or add one "
-                "following the same pattern.".format(type(self.loss).__name__)
-            )
-
-        loss_value = float(self.loss(output, y_true))
-        gradient = d_loss_d_output @ d_output_d_raw @ d_raw_d_theta             # (K,) @ (K,K) @ (K,P) -> (P,)
-        return gradient, loss_value
+        return self.gradient_method.sample_gradient(self.qnn, self.output_map, self.loss, x, y_true)
 
     # ------------------------------------------------------------
     def fit(self, X: np.ndarray, y: np.ndarray, epochs: int = 50, batch_size: Optional[int] = None,
@@ -315,11 +234,10 @@ class VQC:
         """
         Trains the ansatz's parameters against (X, y) using self.loss/self.optimizer.
 
-        Cost note: with gradient_method='parameter_shift' each gradient step re-evaluates the
-        circuit O(batch_size * n_params) times (2 shifted evaluations per parameter per
-        sample), each costing num_of_iter_measure shots -- independent of the number of observables.
-        With gradient_method='spsa' that drops to 3 evaluations per sample regardless of n_params --
-        the usual choice once the ansatz or dataset grows (pair it with qml.training.SPSA and batch_size > 1).
+        Cost note: the cost of a gradient step is the gradient method's -- e.g. 'parameter_shift' re-evaluates
+        the circuit 2 * n_params + 1 times per sample (each costing num_of_iter_measure shots, independent of the
+        number of observables), 'spsa' 3 times per sample regardless of n_params -- plus whatever the gradient
+        transforms need (NaturalGradient: the metric tensor).
 
         :param X: (n_samples, n_features) array-like.
         :param y: Targets. Single observable: (n_samples,). List of K observables: either (n_samples,)
@@ -336,8 +254,8 @@ class VQC:
         :return: History dict: {'loss': [...]} (plus 'val_loss' if validation_data given).
                     Also stored on self.history. Calling fit() again continues training
                     from the current ansatz parameters and optimizer state (a warm start),
-                    it does not reset either -- and, for gradient_method='spsa', the c_k
-                    perturbation schedule keeps counting from where it left off too.
+                    it does not reset either -- and a stateful gradient method (SPSA's
+                    c_k schedule) keeps counting from where it left off too.
         """
         X = validate_X(X)
         y = validate_y(y, self.num_of_outputs, self.multi_output)
@@ -365,26 +283,19 @@ class VQC:
             epoch_losses: List[float] = []
             for start in range(0, n_samples, bs):
                 batch_idx = indices[start:start + bs]
-                if self.gradient_method == 'spsa':
-                    c_k = spsa_perturbation_schedule(self._optimizer_steps, c=self.spsa_c, gamma=self.spsa_gamma)
-                else:
-                    c_k = None
+                self.gradient_method.start_batch()
 
                 grads, losses = [], []
                 for i in batch_idx:
-                    # a reproducible perturbation direction per sample when random_state was given
-                    seed = int(rng.integers(0, 2**31 - 1)) if self.gradient_method == 'spsa' else None
-                    g, l = self._gradient_for_sample(X[i], y[i], spsa_c=c_k, spsa_seed=seed)
+                    g, l = self._gradient_for_sample(X[i], y[i])
                     grads.append(g)
                     losses.append(l)
 
                 batch_grad = np.mean(grads, axis=0)
-                if self.natural_gradient:
-                    batch_metric = np.mean([self.qnn.metric_sample(X[i]) for i in batch_idx], axis=0)
-                    batch_grad = _natural_gradient(batch_grad, batch_metric, regularization=self.qng_regularization)
+                for transform in self.gradient_transforms:
+                    batch_grad = transform(batch_grad, self.qnn, X[batch_idx])
                 new_params = self.optimizer.step(self.ansatz.params_values, batch_grad)
                 self.ansatz.set_params_values(new_params)
-                self._optimizer_steps += 1
                 epoch_losses.extend(losses)
 
             epoch_loss = float(np.mean(epoch_losses))
@@ -446,15 +357,21 @@ class VQC:
 
     # ------------------------------------------------------------
     @staticmethod
-    def _check_gradient_options(gradient_method, spsa_c, spsa_gamma, qng_regularization) -> None:
-        if gradient_method not in ('parameter_shift', 'spsa'):
-            raise ValueError("'gradient_method' must be 'parameter_shift' or 'spsa', got {!r}.".format(gradient_method))
-        if spsa_c <= 0:
-            raise ValueError("'spsa_c' must be positive, got {}.".format(spsa_c))
-        if spsa_gamma <= 0:
-            raise ValueError("'spsa_gamma' must be positive, got {}.".format(spsa_gamma))
-        if qng_regularization <= 0:
-            raise ValueError("'qng_regularization' must be positive, got {}.".format(qng_regularization))
+    def _resolve_gradient_method(gradient_method: Union[str, GradientMethod]) -> GradientMethod:
+        if isinstance(gradient_method, str):
+            return get_gradient_method(gradient_method)
+        if isinstance(gradient_method, GradientMethod):
+            return gradient_method
+        raise TypeError("'gradient_method' must be a GradientMethod instance or the name of a registered one, got {}.".format(type(gradient_method).__name__))
+
+    @staticmethod
+    def _resolve_gradient_transforms(gradient_transform) -> List[GradientTransform]:
+        if gradient_transform is None:
+            return []
+        transforms = [gradient_transform] if isinstance(gradient_transform, GradientTransform) else gradient_transform
+        if not isinstance(transforms, (list, tuple)) or not all(isinstance(t, GradientTransform) for t in transforms):
+            raise TypeError("'gradient_transform' must be a GradientTransform or a list of them, got {}.".format(type(gradient_transform).__name__))
+        return list(transforms)
 
     @staticmethod
     def _check_init(loss, optimizer, output_map) -> None:

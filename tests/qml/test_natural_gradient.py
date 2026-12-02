@@ -7,6 +7,7 @@ from AriaQuanta.aqc.gatelibrary import RX, RY, RZ, CX, P
 from AriaQuanta.qml.gradients.natural_gradient import fubini_study_metric, natural_gradient
 from AriaQuanta.qml.models.qnn import QNN
 from AriaQuanta.qml.models.vqc import VQC, SoftmaxOutputMap
+from AriaQuanta.qml.models.gradient_methods import NaturalGradient
 from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss
 from AriaQuanta.qml.training.optimizer import GradientDescent
 
@@ -235,7 +236,7 @@ def test_qnn_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz, ry
     np.testing.assert_allclose(qnn.params_values, theta)                       # weights untouched
 
 
-# VQC(natural_gradient=True) ----------------------------------------------------------------------------------------------
+# VQC(gradient_transform=NaturalGradient()) ----------------------------------------------------------------------------------------------
 @pytest.fixture
 def toy_data():
     X = np.random.default_rng(7).uniform(0, np.pi, (6, 3))
@@ -248,7 +249,7 @@ def make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, optimizer, **kwarg
 def test_fit_step_is_the_preconditioned_batch_gradient(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     X, y = toy_data
     lr, lam = 0.1, 1e-2
-    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=lr), natural_gradient=True, qng_regularization=lam)
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=lr), gradient_transform=NaturalGradient(regularization=lam))
     theta = vqc.ansatz.params_values.copy()
     gradient = np.mean([vqc._gradient_for_sample(x, label)[0] for x, label in zip(X, y)], axis=0)
     metric = np.mean(vqc.qnn.metric(X), axis=0)
@@ -268,10 +269,11 @@ def test_natural_gradient_is_off_by_default(ry_cx_ansatz, ry_feature_map, three_
 
 def test_fit_with_natural_gradient_reduces_the_loss(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     X, y = toy_data
-    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=0.1), natural_gradient=True)
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=0.1), gradient_transform=NaturalGradient())
     history = vqc.fit(X, y, epochs=10, batch_size=3, random_state=0)
     assert history['loss'][-1] < history['loss'][0]
 
-def test_qng_regularization_must_be_positive(ry_cx_ansatz, ry_feature_map, three_observables):
-    with pytest.raises(ValueError):
-        make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(), natural_gradient=True, qng_regularization=0.0)
+def test_qng_regularization_must_be_positive():
+    for bad in (0.0, -1e-3):
+        with pytest.raises(ValueError):
+            NaturalGradient(regularization=bad)
