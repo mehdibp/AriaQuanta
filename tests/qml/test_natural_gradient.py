@@ -4,10 +4,9 @@ import pytest
 from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.gatelibrary import RX, RY, RZ, CX, P
-from AriaQuanta.qml.gradients.natural_gradient import fubini_study_metric, natural_gradient
+from AriaQuanta.qml.gradients import fubini_study_metric, natural_gradient, sample_metric, NaturalGradient
 from AriaQuanta.qml.models.qnn import QNN
 from AriaQuanta.qml.models.vqc import VQC, SoftmaxOutputMap
-from AriaQuanta.qml.models.gradient_methods import NaturalGradient
 from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss
 from AriaQuanta.qml.training.optimizer import GradientDescent
 
@@ -92,7 +91,6 @@ def test_metric_is_symmetric_positive_semidefinite_and_has_the_right_shape():
 # against Qiskit ---------------------------------------------------------------------------------------------
 @pytest.mark.qiskit
 def test_metric_matches_qiskit_finite_differences():
-    from qiskit.quantum_info import Statevector
     theta = np.random.default_rng(1).uniform(-np.pi, np.pi, 12)
     ansatz = two_layer_ansatz()
     g = fubini_study_metric(ansatz, run_state, params_values=theta)
@@ -206,9 +204,9 @@ def test_natural_gradient_validation(gradient, metric, regularization):
         natural_gradient(gradient, metric, regularization=regularization)
 
 
-# QNN.metric --------------------------------------------------------------------------------------------------------------
+# sample_metric (the model-level helper, formerly QNN.metric) -------------------------------------------------------------
 @pytest.mark.qiskit
-def test_qnn_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz, ry_feature_map, three_observables, exact_measurements):
+def test_sample_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz, ry_feature_map, three_observables, exact_measurements):
     qi = pytest.importorskip('qiskit')
     N, REPS = 3, 2
     theta = np.random.default_rng(5).uniform(-np.pi, np.pi, N * REPS)
@@ -229,10 +227,10 @@ def test_qnn_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz, ry
             return circuit
         return build
 
-    metrics = qnn.metric(X)
-    assert metrics.shape == (2, N * REPS, N * REPS)
-    for s, x in enumerate(X):
-        np.testing.assert_allclose(metrics[s], finite_difference_metric(circuit_of(x), theta), atol=1e-7)
+    for x in X:
+        metric = sample_metric(qnn, x)
+        assert metric.shape == (N * REPS, N * REPS)
+        np.testing.assert_allclose(metric, finite_difference_metric(circuit_of(x), theta), atol=1e-7)
     np.testing.assert_allclose(qnn.params_values, theta)                       # weights untouched
 
 
@@ -252,11 +250,19 @@ def test_fit_step_is_the_preconditioned_batch_gradient(ry_cx_ansatz, ry_feature_
     vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=lr), gradient_transform=NaturalGradient(regularization=lam))
     theta = vqc.ansatz.params_values.copy()
     gradient = np.mean([vqc._gradient_for_sample(x, label)[0] for x, label in zip(X, y)], axis=0)
-    metric = np.mean(vqc.qnn.metric(X), axis=0)
+    metric = np.mean([sample_metric(vqc.qnn, x) for x in X], axis=0)
     expected = theta - lr * np.linalg.solve(metric + lam * np.eye(theta.size), gradient)
 
     vqc.fit(X, y, epochs=1, shuffle=False)                                     # one full-batch step
     np.testing.assert_allclose(vqc.ansatz.params_values, expected, atol=1e-10)
+
+def test_the_registered_name_gives_the_same_step_as_the_instance(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
+    X, y = toy_data
+    by_name = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=0.1), gradient_transform='natural_gradient')
+    by_instance = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, GradientDescent(learning_rate=0.1), gradient_transform=NaturalGradient())
+    by_name.fit(X, y, epochs=1, shuffle=False)
+    by_instance.fit(X, y, epochs=1, shuffle=False)
+    np.testing.assert_allclose(by_name.ansatz.params_values, by_instance.ansatz.params_values, atol=1e-12)
 
 def test_natural_gradient_is_off_by_default(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     X, y = toy_data

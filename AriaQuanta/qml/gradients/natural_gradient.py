@@ -21,9 +21,11 @@ from AriaQuanta.aqc.ansatz import Ansatz
 #   fubini_study_metric -- the metric g(theta) of the state a circuit prepares.
 #   natural_gradient    -- the (regularized) preconditioning  (g + lambda I)^{-1} grad.
 #
+# The registered transform VQC.fit() plugs in ('natural_gradient') lives in methods.py.
+#
 # QNG is a gradient *transform*, not an Optimizer: it sits between a gradient estimator
-# (parameter_shift_gradient, spsa_gradient, a VQC chain-rule gradient, ...) and an
-# Optimizer.step() call, and works with whichever of them produced the gradient.
+# (parameter_shift, spsa, ...) and an Optimizer.step() call, and works with whichever of them
+# produced the gradient.
 #
 # How the metric is computed here: AriaQuanta is a statevector simulator, so |d_i psi> is
 # available directly. For a gate exp(-i * phi * G) whose generator G has eigenvalues +/-1/2
@@ -66,7 +68,7 @@ def fubini_study_metric(ansatz: Ansatz, state_fn: Callable[[Ansatz], np.ndarray]
     :param state_fn: Callable(ansatz) -> statevector (length 2**n) of the circuit for the CURRENT
                     parameter values. It must run a circuit that contains this ansatz's gates
                     (the same gate objects), e.g. `lambda a: a.run()` for a standalone ansatz, or
-                    `lambda a: QNN._build_circuit_for(x).run()` when a feature map precedes it.
+                    `lambda a: model.build_circuit(x).run()` when a feature map precedes it.
                     Called 2 * (number of parametrized gates) + 1 times.
     :param params_values: Point to evaluate the metric at. Defaults to ansatz.params_values.
     :return: Array of shape (P, P).

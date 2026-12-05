@@ -13,10 +13,14 @@
 #                          structure and their usual purpose (quantum kernels)
 #     ansatz/           <- trainable/variational circuits (hardware-efficient, data
 #                          re-uploading -- the latter is a hybrid: data AND weights)
-#     gradients/        <- parameter-shift rule and other gradient estimators
-#     training/         <- hybrid quantum-classical optimization loops
-#     models/           <- ready-made models such as VQC
+#     gradients/        <- everything about differentiating a model, in the same shape as training/:
+#                          base.py (GradientMethod / GradientTransform + registries), and one file per
+#                          method: parameter_shift.py, spsa.py, natural_gradient.py
+#     training/         <- loss functions and optimizers (registries)
+#     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients)
 #     circuits/         <- general PQC infrastructure                           (not yet implemented)
+#
+# Dependency direction:   models  -->  gradients / training / feature_map / ansatz  -->  aqc
 #
 # Each future sub-package gets its own __init__.py exporting its public names, mirroring how
 # AriaQuanta.aqc / AriaQuanta.algorithms / AriaQuanta.backend are already organized.
@@ -45,11 +49,28 @@ from .ansatz import (
 )
 
 from .gradients import (
+    DifferentiableModel,
+
+    GradientMethod,
+    ParameterShiftGradient,
+    SPSAGradient,
+    GRADIENT_METHOD_REGISTRY,
+    register_gradient_method,
+    get_gradient_method,
+
+    GradientTransform,
+    NaturalGradient,
+    GRADIENT_TRANSFORM_REGISTRY,
+    register_gradient_transform,
+    get_gradient_transform,
+
     parameter_shift_gradient,
     parameter_shift_jacobian,
     parameter_shift_gradient_expectation,
     spsa_gradient,
     spsa_perturbation_schedule,
+    fubini_study_metric,
+    natural_gradient,
 )
 
 from .training import (

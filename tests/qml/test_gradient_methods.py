@@ -1,14 +1,16 @@
 import numpy as np
 import pytest
 
-from AriaQuanta.aqc.hamiltonian import Hamiltonian
-from AriaQuanta.qml.gradients.spsa import spsa_perturbation_schedule
-from AriaQuanta.qml.models.gradient_methods import (
+from AriaQuanta.qml.gradients import (
     GradientMethod, ParameterShiftGradient, SPSAGradient, GradientTransform, NaturalGradient,
-    GRADIENT_METHOD_REGISTRY, register_gradient_method, get_gradient_method,
+    GRADIENT_METHOD_REGISTRY, GRADIENT_TRANSFORM_REGISTRY,
+    register_gradient_method, register_gradient_transform,
+    get_gradient_method, get_gradient_transform,
+    sample_jacobian,
 )
+from AriaQuanta.qml.gradients.spsa import spsa_perturbation_schedule
 from AriaQuanta.qml.models.vqc import VQC, SoftmaxOutputMap
-from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss, MSELoss
+from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss
 from AriaQuanta.qml.training.optimizer import GradientDescent
 
 N, REPS = 3, 2
@@ -25,7 +27,7 @@ def make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, **kwargs):
                output_map=SoftmaxOutputMap(2.5), random_state=0, num_of_iter_measure=10, **kwargs)
 
 
-# registry --------------------------------------------------------------------------------------------------
+# registries --------------------------------------------------------------------------------------------------
 def test_get_gradient_method_by_name_passes_keyword_arguments():
     assert isinstance(get_gradient_method('parameter_shift'), ParameterShiftGradient)
     method = get_gradient_method('spsa', c=0.1, gamma=0.2)
@@ -39,12 +41,31 @@ def test_register_gradient_method_rejects_duplicate_names():
     with pytest.raises(ValueError):
         @register_gradient_method('spsa')
         class Another(GradientMethod):
-            def sample_gradient(self, qnn, output_map, loss, x, y_true):
-                return np.zeros(qnn.num_of_params), 0.0
+            def sample_gradient(self, model, output_map, loss, x, y_true):
+                return np.zeros(model.num_of_params), 0.0
 
 def test_all_shipped_methods_are_registered_and_are_gradient_methods():
     assert {'parameter_shift', 'spsa'} <= set(GRADIENT_METHOD_REGISTRY)
     assert all(issubclass(cls, GradientMethod) for cls in GRADIENT_METHOD_REGISTRY.values())
+
+def test_get_gradient_transform_by_name_passes_keyword_arguments():
+    transform = get_gradient_transform('natural_gradient', regularization=0.5)
+    assert isinstance(transform, NaturalGradient) and transform.regularization == 0.5
+
+def test_get_gradient_transform_unknown_name_raises():
+    with pytest.raises(ValueError):
+        get_gradient_transform('nope')
+
+def test_register_gradient_transform_rejects_duplicate_names():
+    with pytest.raises(ValueError):
+        @register_gradient_transform('natural_gradient')
+        class Another(GradientTransform):
+            def __call__(self, gradient, model, X_batch):
+                return gradient
+
+def test_all_shipped_transforms_are_registered_and_are_gradient_transforms():
+    assert {'natural_gradient'} <= set(GRADIENT_TRANSFORM_REGISTRY)
+    assert all(issubclass(cls, GradientTransform) for cls in GRADIENT_TRANSFORM_REGISTRY.values())
 
 
 # the point of the design: a new method needs no change in VQC ----------------------------------------------------------
@@ -55,9 +76,9 @@ def test_a_new_gradient_method_plugs_into_vqc_without_touching_it(ry_cx_ansatz, 
             self.samples = 0
         def start_batch(self):
             self.batches += 1
-        def sample_gradient(self, qnn, output_map, loss, x, y_true):
+        def sample_gradient(self, model, output_map, loss, x, y_true):
             self.samples += 1
-            return np.full(qnn.num_of_params, 2.0), 0.5
+            return np.full(model.num_of_params, 2.0), 0.5
 
     X, y = toy_data
     method = ConstantGradient()
@@ -75,6 +96,13 @@ def test_parameter_shift_method_called_directly_equals_the_vqc_gradient(ry_cx_an
     via_vqc = vqc._gradient_for_sample(X[0], y[0])
     np.testing.assert_allclose(direct[0], via_vqc[0], atol=1e-14)
     assert direct[1] == pytest.approx(via_vqc[1])
+
+def test_sample_jacobian_has_shape_outputs_by_params_and_leaves_weights_untouched(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
+    X, _ = toy_data
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables)
+    theta = vqc.ansatz.params_values.copy()
+    assert sample_jacobian(vqc.qnn, X[0]).shape == (3, N * REPS)
+    np.testing.assert_allclose(vqc.ansatz.params_values, theta)
 
 
 # SPSAGradient ---------------------------------------------------------------------------------------------------------------
@@ -106,9 +134,9 @@ def test_spsa_perturbation_schedule_advances_once_per_batch(ry_cx_ansatz, ry_fea
 def test_transforms_are_applied_in_order_to_the_batch_gradient(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     class Scale(GradientTransform):
         def __init__(self, factor): self.factor = factor
-        def __call__(self, gradient, qnn, X_batch): return self.factor * gradient
+        def __call__(self, gradient, model, X_batch): return self.factor * gradient
     class Shift(GradientTransform):
-        def __call__(self, gradient, qnn, X_batch): return gradient + 1.0
+        def __call__(self, gradient, model, X_batch): return gradient + 1.0
 
     X, y = toy_data
     lr = 0.1
@@ -126,10 +154,17 @@ def test_a_single_transform_does_not_need_a_list(ry_cx_ansatz, ry_feature_map, t
     assert len(vqc.gradient_transforms) == 1 and isinstance(vqc.gradient_transforms[0], NaturalGradient)
     assert make_vqc(ry_cx_ansatz, ry_feature_map, three_observables).gradient_transforms == []
 
+def test_transforms_can_be_given_by_registered_name(ry_cx_ansatz, ry_feature_map, three_observables):
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, gradient_transform='natural_gradient')
+    assert [type(t) for t in vqc.gradient_transforms] == [NaturalGradient]
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, gradient_transform=['natural_gradient', NaturalGradient(0.5)])
+    assert [type(t) for t in vqc.gradient_transforms] == [NaturalGradient, NaturalGradient]
+    assert vqc.gradient_transforms[1].regularization == 0.5
+
 def test_transform_receives_the_batch_samples(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     seen = []
     class Recorder(GradientTransform):
-        def __call__(self, gradient, qnn, X_batch):
+        def __call__(self, gradient, model, X_batch):
             seen.append(np.array(X_batch))
             return gradient
     X, y = toy_data

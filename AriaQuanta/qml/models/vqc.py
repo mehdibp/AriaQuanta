@@ -8,29 +8,30 @@ from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.training.loss import Loss
 from AriaQuanta.qml.training.optimizer import Optimizer
 from AriaQuanta.qml.models.qnn import QNN
-from AriaQuanta.qml.models.gradient_methods import GradientMethod, GradientTransform, get_gradient_method
+from AriaQuanta.qml.gradients import GradientMethod, GradientTransform, resolve_gradient_method, resolve_gradient_transforms
 from AriaQuanta.qml.models.persistence import save_params, load_params, read_params
 from AriaQuanta.qml._shared import validate_X, validate_y
 
 
 # -------------------------------------------------------------------------------------------
 # Variational Quantum Classifier/Regressor -- a QNN (qnn.py: feature_map + ansatz + observables
-# -> raw expectation values and their Jacobian) plus everything needed to train it:
+# -> raw expectation values) plus everything needed to train it:
 #
 #   qnn              -- AriaQuanta.qml.models.qnn.QNN: raw prediction, a scalar or a vector of K
-#                       expectation values, and d(raw)/d(theta)
+#                       expectation values
 #   -> output_map    -- maps the raw prediction onto the scale a given Loss expects (identity
 #                       for MSE/MAE/Hinge; a probability map for binary cross-entropy;
 #                       softmax for multi-class categorical cross-entropy)
 #   -> loss          -- AriaQuanta.qml.training.loss.Loss
-#   -> optimizer     -- AriaQuanta.qml.training.optimizer.Optimizer, stepped using the
-#                       CHAIN-RULE gradient below.
+#   -> optimizer     -- AriaQuanta.qml.training.optimizer.Optimizer, stepped using the gradient
+#                       below.
 #
-# How the gradient of the loss is obtained is NOT decided in this file. VQC.fit() asks a
-# GradientMethod (gradient_methods.py: 'parameter_shift' -- the exact chain rule through the QNN
-# Jacobian, the output map and the loss; 'spsa'; ...) for one sample's gradient, averages them over
-# the batch, lets an optional chain of GradientTransforms reshape the result (e.g. NaturalGradient),
-# and hands it to the optimizer. Adding a method or a transform therefore never touches this file.
+# How the gradient of the loss is obtained is NOT decided in this file -- and neither is how it is
+# reshaped. Both are plug-ins from AriaQuanta.qml.gradients, chosen by name or instance exactly like
+# the loss and the optimizer: fit() asks a GradientMethod ('parameter_shift', 'spsa', ...) for one
+# sample's gradient, averages them over the batch, lets an optional chain of GradientTransforms
+# ('natural_gradient', ...) reshape the result, and hands it to the optimizer. There is no `if` on
+# the method's name anywhere here.
 # -------------------------------------------------------------------------------------------
 
 
@@ -38,8 +39,8 @@ class OutputMap(ABC):
     """
     Base class for mapping the raw observable expectation value(s) of ONE sample onto the scale
     a Loss expects. Always a simple, differentiable, classical function -- forward() and
-    jacobian() must agree (jacobian() is exactly d(forward(raw))/d(raw)), since VQC.fit()
-    multiplies by it as part of the chain rule above.
+    jacobian() must agree (jacobian() is exactly d(forward(raw))/d(raw)), since the gradient
+    methods multiply by it as part of the chain rule.
 
     Elementwise maps (identity, p = (1+z)/2, ...) only need forward() and derivative(); the
     default jacobian() is then diag(derivative(raw)). Maps that mix their inputs (softmax) override
@@ -129,10 +130,11 @@ class SoftmaxOutputMap(OutputMap):
 # -------------------------------------------------------------------------------------------
 class VQC:
     """
-    Variational Quantum Classifier/Regressor: a QNN (see qnn.py) plus an output map, a loss and
-    an optimizer. The QNN is built from feature_map / ansatz / observable / num_of_iter_measure /
-    initial_params / random_state and is available as `self.qnn`; `self.ansatz`,
-    `self.feature_map`, `self.observables`, ... are read-only shortcuts to it.
+    Variational Quantum Classifier/Regressor: a QNN (see qnn.py) plus an output map, a loss,
+    an optimizer and a gradient method/transform. The QNN is built from feature_map / ansatz /
+    observable / num_of_iter_measure / initial_params / random_state and is available as
+    `self.qnn`; `self.ansatz`, `self.feature_map`, `self.observables`, ... are read-only
+    shortcuts to it.
 
     :param feature_map: Callable(x) -> Circuit embedding one classical sample x as fixed
                     state-preparation gates, e.g. `lambda x: angle_encoding(x, num_of_qubits=n)`
@@ -148,8 +150,8 @@ class VQC:
                     K Hamiltonians for a model with K outputs (one per class for a classifier,
                     one per target for a multi-output regressor). With a single Hamiltonian
                     predict()/predict_raw() return shape (n_samples,); with a list, (n_samples, K).
-    :param loss: A Loss instance. Must implement gradient() to be used with fit() --
-                    predict()/evaluate() work with any Loss.
+    :param loss: A Loss instance. Must implement gradient() to be used with fit() together with
+                    the 'parameter_shift' method -- predict()/evaluate() work with any Loss.
     :param optimizer: An Optimizer instance driving the parameter updates.
     :param num_of_iter_measure: Measurement shots per expectation-value estimate.
     :param output_map: Maps the raw observable expectation(s) onto the loss's expected scale.
@@ -163,20 +165,20 @@ class VQC:
     :param gradient_method: How fit() obtains d(loss)/d(theta) for one sample: a GradientMethod instance, or the name of a
                     registered one ('parameter_shift' (default) -- exact chain rule, needs a Loss with gradient();
                     'spsa' -- noisy 3-evaluations-per-sample estimate of the full loss's gradient). To configure a method,
-                    pass an instance, e.g. SPSAGradient(c=0.1, seed=0). See gradient_methods.py.
-    :param gradient_transform: Optional GradientTransform (or list of them, applied in order) reshaping every batch
-                    gradient before it reaches the optimizer, e.g. NaturalGradient(regularization=1e-3).
+                    pass an instance, e.g. SPSAGradient(c=0.1, seed=0). See AriaQuanta.qml.gradients.
+    :param gradient_transform: Optional GradientTransform, registered name, or list of them (applied in order), reshaping
+                    every batch gradient before it reaches the optimizer, e.g. 'natural_gradient' or NaturalGradient(regularization=1e-3).
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
                  observable: Union[Hamiltonian, Sequence[Hamiltonian]], loss: Loss, optimizer: Optimizer,
                  num_of_iter_measure: int = 200, output_map: Optional[OutputMap] = None,
                  initial_params: Optional[Union[List[float], np.ndarray]] = None,
                  random_state: Optional[int] = None, gradient_method: Union[str, GradientMethod] = 'parameter_shift',
-                 gradient_transform: Optional[Union[GradientTransform, Sequence[GradientTransform]]] = None) -> None:
+                 gradient_transform: Optional[Union[str, GradientTransform, Sequence[Union[str, GradientTransform]]]] = None) -> None:
 
         self._check_init(loss, optimizer, output_map)
-        self.gradient_method = self._resolve_gradient_method(gradient_method)
-        self.gradient_transforms: List[GradientTransform] = self._resolve_gradient_transforms(gradient_transform)
+        self.gradient_method = resolve_gradient_method(gradient_method)
+        self.gradient_transforms: List[GradientTransform] = resolve_gradient_transforms(gradient_transform)
 
         self.qnn = QNN(feature_map, ansatz, observable, num_of_iter_measure=num_of_iter_measure,
                        initial_params=initial_params, random_state=random_state)
@@ -237,7 +239,7 @@ class VQC:
         Cost note: the cost of a gradient step is the gradient method's -- e.g. 'parameter_shift' re-evaluates
         the circuit 2 * n_params + 1 times per sample (each costing num_of_iter_measure shots, independent of the
         number of observables), 'spsa' 3 times per sample regardless of n_params -- plus whatever the gradient
-        transforms need (NaturalGradient: the metric tensor).
+        transforms need (natural_gradient: the metric tensor).
 
         :param X: (n_samples, n_features) array-like.
         :param y: Targets. Single observable: (n_samples,). List of K observables: either (n_samples,)
@@ -357,46 +359,12 @@ class VQC:
 
     # ------------------------------------------------------------
     @staticmethod
-    def _resolve_gradient_method(gradient_method: Union[str, GradientMethod]) -> GradientMethod:
-        if isinstance(gradient_method, str):
-            return get_gradient_method(gradient_method)
-        if isinstance(gradient_method, GradientMethod):
-            return gradient_method
-        raise TypeError("'gradient_method' must be a GradientMethod instance or the name of a registered one, got {}.".format(type(gradient_method).__name__))
-
-    @staticmethod
-    def _resolve_gradient_transforms(gradient_transform) -> List[GradientTransform]:
-        if gradient_transform is None:
-            return []
-        transforms = [gradient_transform] if isinstance(gradient_transform, GradientTransform) else gradient_transform
-        if not isinstance(transforms, (list, tuple)) or not all(isinstance(t, GradientTransform) for t in transforms):
-            raise TypeError("'gradient_transform' must be a GradientTransform or a list of them, got {}.".format(type(gradient_transform).__name__))
-        return list(transforms)
-
-    @staticmethod
     def _check_init(loss, optimizer, output_map) -> None:
-        # the QNN validates feature_map / ansatz / observable / num_of_iter_measure itself
+        # the QNN validates feature_map / ansatz / observable / num_of_iter_measure itself,
+        # and qml.gradients validates gradient_method / gradient_transform
         if not isinstance(loss, Loss):
             raise TypeError("'loss' must be a Loss instance, got {}.".format(type(loss).__name__))
         if not isinstance(optimizer, Optimizer):
             raise TypeError("'optimizer' must be an Optimizer instance, got {}.".format(type(optimizer).__name__))
         if output_map is not None and not isinstance(output_map, OutputMap):
             raise TypeError("'output_map' must be an OutputMap instance (or None), got {}.".format(type(output_map).__name__))
-
-
-
-# -------------------------------------------------------------------------------------------
-# Candidates for later (none needed by anything shipped yet -- add when something actually
-# needs them):
-#   - partial_fit(): fit() already supports calling it more than once on the same VQC
-#     instance (ansatz params and optimizer state both persist between calls, a warm
-#     start) -- a partial_fit() alias is only a naming/ergonomics addition.
-#   - Sampling-based (not observable-based) multi-class readout: read a full measured
-#     bitstring distribution via Result.count() instead of a Hamiltonian expectation
-#     value (this is what Qiskit's own VQC does: SamplerQNN + bitstring-to-class interpret
-#     function) -- a fundamentally different readout mechanism from the one here, i.e. a
-#     second QNN class (a SamplerQNN counterpart) rather than a change to VQC.
-#   - Quantum kernel methods / QSVM: a different model family entirely (a classical SVM
-#     over a quantum-computed kernel matrix, from qml.feature_map's state overlaps) --
-#     would be its own class here, not a VQC variant.
-# -------------------------------------------------------------------------------------------

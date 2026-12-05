@@ -17,11 +17,12 @@ from AriaQuanta.aqc.ansatz import Ansatz
 # "estimate vs. apply" split parameter_shift_gradient / Optimizer already have.
 #
 # A genuine bonus over parameter_shift_gradient: because this estimator doesn't rely on the
-# raw-expectation-value/sinusoidal structure the parameter-shift rule needs (see
-# parameter_shift_gradient's docstring), evaluate_fn here may be a full composed loss
-# (`lambda a: mse_loss(model_output(a), y)`) directly -- no chain rule / Loss.gradient()
-# required. Confirmed below (in the accompanying tests) to converge to the *correct*
-# gradient of a nonlinear composed loss, unlike naively parameter-shifting one.
+# raw-expectation-value/sinusoidal structure the parameter-shift rule needs, evaluate_fn here
+# may be a full composed loss (`lambda a: mse_loss(model_output(a), y)`) directly -- no chain
+# rule / Loss.gradient() required.
+#
+# This file is the generic estimator only; the registered 'spsa' method VQC.fit() plugs in
+# (SPSAGradient) lives in methods.py.
 # -------------------------------------------------------------------------------------------
 
 
@@ -46,12 +47,11 @@ def spsa_gradient(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], float],
                     function returns -- so the ansatz is left exactly as it was found.
     :param evaluate_fn: Callable(ansatz) -> float. Unlike parameter_shift_gradient, this may
                     be a raw prediction (an expectation value) OR a full loss already
-                    composed with a prediction -- both are valid for this estimator (see the
-                    module docstring for why).
+                    composed with a prediction -- both are valid for this estimator.
     :param c: Perturbation magnitude. Spall's theory calls for this to shrink across
                     training iterations (see spsa_perturbation_schedule below) -- this
                     function itself only performs one fixed-c estimate; shrinking c across
-                    calls is the caller's (e.g. a training loop's) responsibility.
+                    calls is the caller's (e.g. SPSAGradient's, in methods.py) responsibility.
     :param seed: Seeds the random perturbation direction, for reproducibility. None (the
                     default) draws a fresh direction every call, as an actual training loop
                     should.

@@ -5,9 +5,9 @@ import pytest
 
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.models.qnn import QNN
-from AriaQuanta.qml.models.gradient_methods import SPSAGradient
+from AriaQuanta.qml.gradients import SPSAGradient, NaturalGradient
 from AriaQuanta.qml.models.vqc import VQC, IdentityOutputMap, ZToProbabilityOutputMap, SoftmaxOutputMap
-from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss, BinaryCrossEntropyLoss, MSELoss, HingeLoss
+from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss, BinaryCrossEntropyLoss, MSELoss
 from AriaQuanta.qml.training.optimizer import Adam, GradientDescent
 
 N, REPS, SCALE = 3, 2, 2.5
@@ -85,9 +85,10 @@ def test_vqc_is_a_qnn_plus_training(multiclass_vqc, theta0):
     assert multiclass_vqc.qnn.num_of_iter_measure == 33
 
 def test_gradient_is_the_chain_rule_through_the_qnn_jacobian(multiclass_vqc, sample):
+    from AriaQuanta.qml.gradients import sample_jacobian
     label = 1
     raw = multiclass_vqc.qnn.forward_sample(sample)
-    D = multiclass_vqc.qnn.backward_sample(sample)                            # (K, P)
+    D = sample_jacobian(multiclass_vqc.qnn, sample)                           # (K, P)
     p = multiclass_vqc.output_map.forward(raw)
     J = multiclass_vqc.output_map.jacobian(raw)                               # (K, K)
     g = multiclass_vqc.loss.gradient(p, np.array([label])).reshape(-1)        # (K,)
@@ -239,7 +240,13 @@ def test_invalid_gradient_method_and_transform(ry_cx_ansatz, ry_feature_map):
         make(gradient_method='adjoint')                   # unknown name
     with pytest.raises(TypeError):
         make(gradient_method=3)
+    with pytest.raises(ValueError):
+        make(gradient_transform='natural')                # unknown name (the registered one is 'natural_gradient')
     with pytest.raises(TypeError):
-        make(gradient_transform='natural')
+        make(gradient_transform=3)
     with pytest.raises(TypeError):
         make(gradient_transform=[object()])
+
+def test_registered_gradient_transform_name_is_accepted(ry_cx_ansatz, ry_feature_map):
+    vqc = VQC(ry_feature_map(N), ry_cx_ansatz(N, REPS), Hamiltonian([('Z0', 1.0)]), MSELoss(), Adam(), gradient_transform='natural_gradient')
+    assert [type(t) for t in vqc.gradient_transforms] == [NaturalGradient]

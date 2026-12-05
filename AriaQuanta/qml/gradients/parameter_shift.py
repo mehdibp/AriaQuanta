@@ -6,12 +6,12 @@ from AriaQuanta.qml._shared import validate_parameter_shift, validate_parameter_
 
 
 # -------------------------------------------------------------------------------------------
-# Generic parameter-shift gradient estimator for any AriaQuanta Ansatz.
-#
-# This is deliberately independent of .aqc.hamiltonian.Hamiltonian & .algorithem.eigen_solver.find_expectation_value:
-# it only needs `evaluate_fn(ansatz) -> float`, so the same function differentiates a Hamiltonian expectation value
-# (VQE/QAOA-style), a measured class probability (a future qml.models.VQC), or any other scalar readout built on top 
-# of an Ansatz -- without qml.gradients depending on qml.models or vice versa.
+# Parameter-shift gradients for any AriaQuanta Ansatz -- the generic estimator only.
+# Deliberately independent of Hamiltonian & find_expectation_value (it only needs
+# `evaluate_fn(ansatz)`), so the same function differentiates a Hamiltonian expectation value
+# (VQE/QAOA-style), a measured class probability, or any other scalar readout built on top of
+# an Ansatz. Plugging it into VQC (the registered 'parameter_shift' method, which adds the chain
+# rule through the output map and the loss) lives in methods.py, not here.
 #
 # parameter_shift_jacobian is the vector-valued version (evaluate_fn returns K numbers -- e.g. the
 # K observable expectation values of a multi-class VQC) and is the single implementation of the
@@ -139,5 +139,3 @@ def parameter_shift_gradient_expectation(ansatz: Ansatz, hamiltonian, num_of_ite
         return total_energy
 
     return parameter_shift_gradient(ansatz, evaluate_fn, params_values=params_values, shift=shift)
-
-

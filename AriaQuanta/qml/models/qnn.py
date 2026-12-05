@@ -5,40 +5,32 @@ from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.algorithms.eigen_solver import find_expectation_value
-from AriaQuanta.qml.gradients.parameter_shift import parameter_shift_jacobian
-from AriaQuanta.qml.gradients.natural_gradient import fubini_study_metric
 from AriaQuanta.qml._shared import validate_X
 
 
 # -------------------------------------------------------------------------------------------
 # Quantum Neural Network -- the "model" half of AriaQuanta.qml.models, with no notion of a
-# loss, an optimizer or training. Same role (and same layering) as Qiskit Machine Learning's
-# EstimatorQNN versus its NeuralNetworkClassifier / VQC:
+# loss, an optimizer, a gradient or training. Same role (and same layering) as Qiskit Machine
+# Learning's EstimatorQNN versus its NeuralNetworkClassifier / VQC:
 #
-#   QNN  (this file)  -- a function  (x, weights) -> K expectation values, plus its exact
-#                        Jacobian d(output)/d(weights) by the parameter-shift rule.
-#   VQC  (vqc.py)     -- wraps a QNN with an OutputMap, a Loss and an Optimizer, and owns
-#                        fit / predict / evaluate / save / load.
+#   QNN  (this file)  -- a function  (x, weights) -> K expectation values. Nothing else.
+#   VQC  (vqc.py)     -- wraps a QNN with an OutputMap, a Loss, an Optimizer and a gradient
+#                        method/transform, and owns fit / predict / evaluate / save / load.
 #
 #   feature_map(x) + ansatz  -> circuit  -> K observables  -> raw outputs  (K,)
-#                                                         \-> backward():  d raw / d theta  (K, P)
+#
+# Gradients are NOT part of the model. Everything about differentiating it lives in
+# AriaQuanta.qml.gradients, which only needs the small DifferentiableModel interface
+# (qml.gradients.base): `ansatz`, `forward_sample(x)` and `build_circuit(x)` -- all public here.
+# So the dependency is one-directional:   models (QNN, VQC)  -->  gradients  -->  aqc.
 #
 # The weights live in the ansatz (ansatz.params_values), as everywhere in AriaQuanta -- unlike
-# Qiskit, where weights are passed to forward()/backward() on every call. QNN.set_params_values()
-# binds them.
+# Qiskit, where weights are passed to forward() on every call. QNN.set_params_values() binds them.
 #
 # Cost of K observables: all K are estimated from the SAME circuit run -- the union of their
 # Pauli strings is measured once (every Z-type string shares one Z-basis simulation), so a
 # multi-class model with Z0, Z1, Z2 readouts costs the same number of circuit evaluations as a
 # single-observable one.
-#
-# metric() is the Fubini-Study metric tensor of the state the model prepares (feature map + ansatz),
-# the ingredient of quantum natural gradient -- see AriaQuanta.qml.gradients.natural_gradient.
-#
-# backward() is exact via parameter-shift *only* because forward() returns raw observable
-# expectation values (sinusoidal in each ansatz parameter) -- never a loss composed with one.
-# See AriaQuanta.qml.gradients.parameter_shift for the details; the chain rule through an
-# OutputMap and a Loss is VQC's job.
 # -------------------------------------------------------------------------------------------
 
 
@@ -57,7 +49,7 @@ class QNN:
                     HardwareEfficientAnsatz), on the same number of qubits as feature_map(x).
     :param observable: Hamiltonian whose expectation value is the output, e.g.
                     Hamiltonian([('Z0', 1.0)]) -- OR a list of K Hamiltonians for K outputs.
-                    forward()/backward() always return the K axis (K = 1 for a single Hamiltonian).
+                    forward() always returns the K axis (K = 1 for a single Hamiltonian).
     :param num_of_iter_measure: Measurement shots per expectation-value estimate.
     :param initial_params: Starting weights for the ansatz. Defaults to a uniform-random draw in
                     [-pi, pi) (seeded by random_state) -- an ansatz's gates are symbolic (unbound)
@@ -102,45 +94,15 @@ class QNN:
         X = validate_X(X)
         return np.array([self.forward_sample(x) for x in X])
 
-    def backward(self, X: np.ndarray) -> np.ndarray:
-        """
-        Exact Jacobian of forward() with respect to the weights, by parameter-shift. Shape
-        (n_samples, K, P), P = number of ansatz parameters. 2 * P circuit evaluations per sample.
-        """
-        X = validate_X(X)
-        return np.array([self.backward_sample(x) for x in X])
-
-
-    def metric(self, X: np.ndarray) -> np.ndarray:
-        """
-        Fubini-Study metric tensor of the state prepared for every sample, with respect to the
-        weights. Shape (n_samples, P, P). Exact (statevector based, no shot noise); 2 circuit
-        runs per parametrized gate per sample.
-        """
-        X = validate_X(X)
-        return np.array([self.metric_sample(x) for x in X])
-
-
-    # ------------------------------------------------------------
     def forward_sample(self, x: np.ndarray) -> np.ndarray:
         """The K raw observable expectation values of ONE sample, shape (K,) -- from a single merged measurement."""
-        circuit = self._build_circuit_for(x)
+        circuit = self.build_circuit(x)
         per_term, _ = find_expectation_value(circuit, self._readout_hamiltonian, self.num_of_iter_measure)
         term_values = np.array([per_term[p] for p in self._readout_paulis], dtype=float)
         return self._readout_coefs @ term_values
 
-    def backward_sample(self, x: np.ndarray) -> np.ndarray:
-        """Jacobian d(forward_sample(x))/d(weights) of ONE sample, shape (K, P). The ansatz is left bound to its current weights."""
-        return parameter_shift_jacobian(self.ansatz, lambda _ansatz: self.forward_sample(x))
-
-
-    def metric_sample(self, x: np.ndarray) -> np.ndarray:
-        """Fubini-Study metric tensor of the state prepared for ONE sample, shape (P, P). The ansatz is left bound to its current weights."""
-        return fubini_study_metric(self.ansatz, lambda _ansatz: self._build_circuit_for(x).run())
-
-
-    # ------------------------------------------------------------
-    def _build_circuit_for(self, x: np.ndarray) -> Circuit:
+    def build_circuit(self, x: np.ndarray) -> Circuit:
+        """The full circuit (feature map + ansatz) prepared for ONE sample. Public: qml.gradients uses it."""
         ansatz = self.ansatz
         if self.feature_map is None:
             # data lives inside the ansatz as symbolic inputs: bind this sample and run the ansatz as is
@@ -178,7 +140,7 @@ class QNN:
     @property
     def num_of_qubits(self) -> int:
         return self.ansatz.num_of_qubits
-    
+
     def set_params_values(self, params_values: Union[List[float], np.ndarray]) -> None:
         self.ansatz.set_params_values(params_values)
 

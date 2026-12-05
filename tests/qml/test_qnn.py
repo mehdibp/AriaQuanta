@@ -8,9 +8,15 @@ from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.aqc.gatelibrary import RY
 from AriaQuanta.qml.ansatz import DataReUploadingAnsatz
+from AriaQuanta.qml.gradients import sample_jacobian
 from AriaQuanta.qml.models.qnn import QNN
 
 N, REPS = 3, 2
+
+
+def jacobian(qnn, X):
+    """d(forward)/d(weights) for every sample, shape (n_samples, K, P) -- differentiating is qml.gradients' job, not the QNN's."""
+    return np.array([sample_jacobian(qnn, x) for x in X])
 
 
 @pytest.fixture
@@ -66,7 +72,7 @@ def test_single_hamiltonian_still_has_an_output_axis(ry_cx_ansatz, ry_feature_ma
     qnn = QNN(ry_feature_map(N), ry_cx_ansatz(N, REPS), Hamiltonian([('Z0', 1.0)]), num_of_iter_measure=10, random_state=0)
     assert qnn.num_of_outputs == 1 and not qnn.multi_output
     assert qnn.forward(X).shape == (4, 1)
-    assert qnn.backward(X).shape == (4, 1, N * REPS)
+    assert jacobian(qnn, X).shape == (4, 1, N * REPS)
 
 def test_observables_sharing_pauli_strings_are_measured_once(qnn, X, exact_measurements):
     qnn.forward_sample(X[0])
@@ -74,31 +80,42 @@ def test_observables_sharing_pauli_strings_are_measured_once(qnn, X, exact_measu
 
 def test_forward_applies_the_observable_coefficients(qnn, X, exact_expectations):
     raw = qnn.forward_sample(X[0])
-    circuit = qnn._build_circuit_for(X[0])
+    circuit = qnn.build_circuit(X[0])
     z0, z1, z2, z12 = exact_expectations(circuit, ['Z0', 'Z1', 'Z2', 'Z1Z2'])
     np.testing.assert_allclose(raw, [z0 + 0.5 * z12, z1 - 0.3 * z0, z2 + 0.2 * z12], atol=1e-12)
 
 
-# backward --------------------------------------------------------------------------------------------------
+# the QNN is a pure model: gradients live in qml.gradients ------------------------------------------------------
+def test_qnn_has_no_gradient_api(qnn):
+    for name in ('backward', 'backward_sample', 'metric', 'metric_sample'):
+        assert not hasattr(qnn, name)
+
+def test_qnn_satisfies_the_differentiable_model_interface(qnn, X):
+    assert isinstance(qnn.ansatz, Ansatz)
+    assert qnn.forward_sample(X[0]).shape == (3,)
+    assert isinstance(qnn.build_circuit(X[0]), Circuit)
+
+
+# jacobian through qml.gradients ------------------------------------------------------------------------------
 @pytest.mark.qiskit
-def test_backward_matches_qiskit_finite_differences(qnn, three_observables, X, theta0):
+def test_jacobian_matches_qiskit_finite_differences(qnn, three_observables, X, theta0):
     h = 1e-6
-    jacobian = qnn.backward(X)
-    assert jacobian.shape == (4, 3, theta0.size)
+    J = jacobian(qnn, X)
+    assert J.shape == (4, 3, theta0.size)
     for s, x in enumerate(X):
         fd = np.stack([(qiskit_expectations(x, theta0 + h * e, three_observables)
                         - qiskit_expectations(x, theta0 - h * e, three_observables)) / (2 * h) for e in np.eye(theta0.size)], axis=1)
-        np.testing.assert_allclose(jacobian[s], fd, atol=1e-7)
+        np.testing.assert_allclose(J[s], fd, atol=1e-7)
 
-def test_backward_of_a_single_rotation_is_minus_sine(exact_measurements):
+def test_jacobian_of_a_single_rotation_is_minus_sine(exact_measurements):
     # RY(a)|0>: <Z0> = cos(a)  ->  d<Z0>/da = -sin(a), whatever the (ignored) sample is
     ansatz = Ansatz(1, ['a'])
     ansatz | RY('a', 0)
     qnn = QNN(lambda x: Circuit(1), ansatz, Hamiltonian([('Z0', 1.0)]), initial_params=[0.7])
-    np.testing.assert_allclose(qnn.backward(np.zeros((2, 1))), -np.sin(0.7) * np.ones((2, 1, 1)), atol=1e-12)
+    np.testing.assert_allclose(jacobian(qnn, np.zeros((2, 1))), -np.sin(0.7) * np.ones((2, 1, 1)), atol=1e-12)
 
-def test_backward_leaves_the_weights_untouched(qnn, X, theta0):
-    qnn.backward(X[:1])
+def test_jacobian_leaves_the_weights_untouched(qnn, X, theta0):
+    jacobian(qnn, X[:1])
     np.testing.assert_allclose(qnn.params_values, theta0)
 
 
@@ -127,7 +144,7 @@ def test_feature_map_none_with_a_data_reuploading_ansatz(exact_measurements, exa
     ansatz.set_input_values(x)
     expected = exact_expectations(ansatz, ['Z0', 'Z1'])
     np.testing.assert_allclose(qnn.forward_sample(x), expected, atol=1e-12)
-    assert qnn.backward_sample(x).shape == (2, len(ansatz.params_names))
+    assert sample_jacobian(qnn, x).shape == (2, len(ansatz.params_names))
 
 
 # validation -----------------------------------------------------------------------------------------------------------------
@@ -161,5 +178,3 @@ def test_num_of_iter_measure_validation(ry_cx_ansatz, ry_feature_map, shots, err
 def test_x_must_be_two_dimensional(qnn, X):
     with pytest.raises(ValueError):
         qnn.forward(X[0])
-    with pytest.raises(ValueError):
-        qnn.backward(X[0])
