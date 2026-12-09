@@ -11,16 +11,20 @@
 #     feature_map/      <- Havlicek-style structured encodings (Pauli/Z/ZZ/IQP), still data-only/no trainable 
 #                          parameters, but distinguished by their specific "repeated H + diagonal Pauli evolution" 
 #                          structure and their usual purpose (quantum kernels)
+#     kernels/          <- quantum kernels k(x, y) built on a feature map (base.py: QuantumKernel,
+#                          fidelity.py: FidelityQuantumKernel). Data-only, nothing trainable here
 #     ansatz/           <- trainable/variational circuits (hardware-efficient, data
 #                          re-uploading -- the latter is a hybrid: data AND weights)
 #     gradients/        <- everything about differentiating a model, in the same shape as training/:
 #                          base.py (GradientMethod / GradientTransform + registries), and one file per
 #                          method: parameter_shift.py, spsa.py, natural_gradient.py
 #     training/         <- loss functions and optimizers (registries)
-#     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients)
+#     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients),
+#                          plus the kernel machines QSVC / QSVR (QuantumKernel + scikit-learn SVM,
+#                          shared logic in kernel_machine.py)
 #     circuits/         <- general PQC infrastructure                           (not yet implemented)
 #
-# Dependency direction:   models  -->  gradients / training / feature_map / ansatz  -->  aqc
+# Dependency direction:   models  -->  gradients / training / kernels / feature_map / ansatz  -->  aqc
 #
 # Each future sub-package gets its own __init__.py exporting its public names, mirroring how
 # AriaQuanta.aqc / AriaQuanta.algorithms / AriaQuanta.backend are already organized.
@@ -40,6 +44,12 @@ from .feature_map import (
     z_feature_map,
     zz_feature_map,
     iqp_feature_map,
+)
+
+from .kernels import (
+    QuantumKernel,
+    FidelityQuantumKernel,
+    make_psd,
 )
 
 from .ansatz import (
