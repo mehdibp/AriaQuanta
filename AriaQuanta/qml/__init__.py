@@ -115,6 +115,10 @@ from .models import (
     ZToProbabilityOutputMap,
     SoftmaxOutputMap,
 
+    KernelMachine,
+    QSVC,
+    QSVR,
+
     save_params,
     load_params,
     read_params
