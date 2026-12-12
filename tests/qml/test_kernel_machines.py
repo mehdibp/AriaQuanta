@@ -1,4 +1,5 @@
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -59,12 +60,48 @@ def test_qsvc_multiclass_and_string_labels(blobs3):
     assert qsvc.score(X, names) == pytest.approx(1.0)
     assert qsvc.decision_function(X).shape[0] == X.shape[0]
 
-def test_qsvc_probabilities(blobs):
+def test_qsvc_binary_probabilities(blobs):
     X, y = blobs
-    qsvc = QSVC(make_kernel(), C=10.0, probability=True, random_state=0).fit(X, y)
-    proba = qsvc.predict_proba(X[:5])
-    assert proba.shape == (5, 2)
+    qsvc = QSVC(make_kernel(), C=10.0, probability=True, random_state=0).fit(X[:14], y[:14])
+    proba = qsvc.predict_proba(X[14:])
+    assert proba.shape == (6, 2)
     np.testing.assert_allclose(proba.sum(axis=1), 1.0)
+    assert np.all(proba >= 0) and np.all(proba <= 1)
+    np.testing.assert_array_equal(qsvc.classes_[np.argmax(proba, axis=1)], qsvc.predict(X[14:]))     # columns follow classes_
+
+def test_qsvc_multiclass_probabilities(blobs3):
+    X, y = blobs3
+    qsvc = QSVC(make_kernel(), C=10.0, probability=True, random_state=0).fit(X, y)
+    proba = qsvc.predict_proba(X)
+    assert proba.shape == (18, 3)
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0)
+    np.testing.assert_array_equal(np.argmax(proba, axis=1), qsvc.predict(X))
+
+def test_probability_calibration_is_reproducible_with_random_state(blobs):
+    X, y = blobs
+    make = lambda seed: QSVC(make_kernel(), C=10.0, probability=True, random_state=seed).fit(X, y).predict_proba(X)
+    np.testing.assert_array_equal(make(3), make(3))
+
+def test_probability_does_not_trigger_scikit_learn_deprecation_warnings(blobs):
+    # scikit-learn >= 1.9 deprecates SVC(probability=...): QSVC must not pass it on, with or without calibration
+    X, y = blobs
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', FutureWarning)
+        QSVC(make_kernel(), C=10.0).fit(X, y)
+        QSVC(make_kernel(), C=10.0, probability=True, random_state=0).fit(X, y).predict_proba(X)
+
+def test_probability_needs_two_samples_per_class(blobs):
+    X, y = blobs
+    y_rare = y.copy()
+    y_rare[np.flatnonzero(y == 1)[1:]] = 0                                   # a single sample of class 1 left
+    with pytest.raises(ValueError):
+        QSVC(make_kernel(), probability=True).fit(X, y_rare)
+
+def test_probability_validation():
+    with pytest.raises(ValueError):
+        QSVC(make_kernel(), calibration_folds=1)
+    with pytest.raises(ValueError):
+        QSVC(make_kernel(), probability=True, decision_function_shape='ovo')
 
 def test_predict_proba_needs_probability_true(blobs):
     X, y = blobs
@@ -117,6 +154,13 @@ def test_save_and_load_restore_the_model_bit_for_bit(blobs, tmp_path):
     np.testing.assert_array_equal(fresh.gram_matrix_, model.gram_matrix_)
     np.testing.assert_array_equal(fresh.predict(X[14:]), model.predict(X[14:]))
     np.testing.assert_allclose(fresh.decision_function(X[14:]), model.decision_function(X[14:]))
+
+def test_save_and_load_restore_the_probability_calibration(blobs, tmp_path):
+    X, y = blobs
+    make = lambda: QSVC(make_kernel(), C=10.0, probability=True, random_state=2)
+    model = make().fit(X[:14], y[:14])
+    model.save(tmp_path / 'p.json')
+    np.testing.assert_allclose(make().load(tmp_path / 'p.json').predict_proba(X[14:]), model.predict_proba(X[14:]))
 
 def test_qsvr_save_and_load(tmp_path):
     X = np.linspace(0, 3, 10).reshape(-1, 1)

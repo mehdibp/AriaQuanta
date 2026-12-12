@@ -20,8 +20,8 @@
 #                          method: parameter_shift.py, spsa.py, natural_gradient.py
 #     training/         <- loss functions and optimizers (registries)
 #     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients),
-#                          plus the kernel machines QSVC / QSVR (QuantumKernel + scikit-learn SVM,
-#                          shared logic in kernel_machine.py)
+#                          plus the kernel machines (QuantumKernel + a Gram-matrix solver, shared logic in
+#                          kernel_machine.py): QSVC / QSVR on scikit-learn, PegasosQSVC in pure numpy
 #     circuits/         <- general PQC infrastructure                           (not yet implemented)
 #
 # Dependency direction:   models  -->  gradients / training / kernels / feature_map / ansatz  -->  aqc
@@ -116,8 +116,10 @@ from .models import (
     SoftmaxOutputMap,
 
     KernelMachine,
+    SklearnSVMMachine,
     QSVC,
     QSVR,
+    PegasosQSVC,
 
     save_params,
     load_params,

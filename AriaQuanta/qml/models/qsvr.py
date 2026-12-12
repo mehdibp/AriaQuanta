@@ -2,11 +2,11 @@ from typing import Any
 
 from AriaQuanta.config import npnumpy
 from AriaQuanta.qml.kernels import QuantumKernel
-from AriaQuanta.qml.models.kernel_machine import KernelMachine
+from AriaQuanta.qml.models.kernel_machine import SklearnSVMMachine
 
 
 # -------------------------------------------------------------------------------------------
-class QSVR(KernelMachine):
+class QSVR(SklearnSVMMachine):
     """
     Quantum support vector regressor (epsilon-SVR with a quantum kernel). Same role as Qiskit
     Machine Learning's QSVR.
@@ -22,7 +22,7 @@ class QSVR(KernelMachine):
     :param svm_kwargs: Further arguments of sklearn.svm.SVR (tol, max_iter, ...).
     """
 
-    def __init__(self, kernel: QuantumKernel, C: float=1.0, epsilon: float=0.1, **svm_kwargs: Any) -> None:
+    def __init__(self, kernel: QuantumKernel, C: float = 1.0, epsilon: float = 0.1, **svm_kwargs: Any) -> None:
         if epsilon < 0:
             raise ValueError("'epsilon' must be non-negative, got {}.".format(epsilon))
         super().__init__(kernel, C, epsilon=float(epsilon), **svm_kwargs)

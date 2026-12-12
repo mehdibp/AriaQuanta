@@ -8,8 +8,9 @@ from .vqc import (
 
 from .qnn import QNN
 
-from .kernel_machine import KernelMachine
+from .kernel_machine import KernelMachine, SklearnSVMMachine
 from .qsvc import QSVC
 from .qsvr import QSVR
+from .pegasos import PegasosQSVC
 
 from .persistence import save_params, load_params, read_params
