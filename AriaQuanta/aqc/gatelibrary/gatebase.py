@@ -6,6 +6,11 @@ from AriaQuanta._utils import np
 class GateBase:
     _num_target_qubits: Optional[int] = None    # set by subclasses
 
+    # presentation / transform metadata (see aqc/transforms.py) -- `name` itself is a type key, don't edit it
+    label: Optional[str] = None     # user-facing text, replaces the default text in drawings
+    dagger: bool = False            # matrix is the adjoint of what `name` says
+    param_sign: int = 1             # sign applied to a bound parameter value
+
     def __init__(self, name: str, matrix: Optional[np.ndarray], target_qubits: Union[int, List[int]]) -> None:
 
         expected_dim = ( 2**self._num_target_qubits if self._num_target_qubits is not None else None )
@@ -24,6 +29,11 @@ class GateBase:
         self.matrix = matrix
         self.target_qubits = target_qubits      # via the setter below
 
+
+    def with_label(self, label: str) -> "GateBase":
+        """Sets the drawing text and returns the gate, e.g. qc | CU(U, 0, 1).with_label('U_f')"""
+        self.label = label
+        return self
 
     # ------------------------------------------------------------
     @property
@@ -59,5 +69,3 @@ class GateBase:
     
     def apply_density(self, num_of_qubits: int, density_matrix: np.ndarray) -> np.ndarray:
         pass
-
-

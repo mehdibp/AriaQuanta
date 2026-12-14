@@ -1,4 +1,3 @@
-
 # init, AriaQuanta.algorithms
 
 # usefull operations:
@@ -20,7 +19,7 @@ from .qft_algorithm import qft
 # qc = iqft(qc, qubits)
 from .iqft_algorithm import iqft
 
-# qc = qpe(unitary_matrix, t_counting_qubits, namedraw='CU')
+# qc = qpe(unitary_matrix, t_counting_qubits, label='U')
 from .qpe_algorithm import qpe
 
 # class VQE
@@ -36,4 +35,3 @@ from .qaoa_algorithm import (
     GraphHamiltonian,
     GraphAnsatz,
 )
-

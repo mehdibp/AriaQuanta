@@ -1,4 +1,4 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import List, Dict, Optional, Tuple, Union
 
 from AriaQuanta._utils import np
@@ -51,7 +51,7 @@ class Ansatz(Circuit):
 
         self.params_values = params_values
         for gate_i, key_i, index_i in self.params_gates:
-            value_i = params_values[index_i]
+            value_i = gate_i.param_sign * params_values[index_i]
             setattr(gate_i, key_i, value_i)
             gate_i.update_matrix()
 
@@ -70,7 +70,7 @@ class Ansatz(Circuit):
 
         self.input_values = input_values
         for gate_i, key_i, index_i in self.input_gates:
-            setattr(gate_i, key_i, input_values[index_i])
+            setattr(gate_i, key_i, gate_i.param_sign * input_values[index_i])
             gate_i.update_matrix()
 
     # ------------------------------------------------------------
@@ -102,13 +102,58 @@ class Ansatz(Circuit):
 
     # ------------------------------------------------------------
     def _register_params(self, gate: GateBase) -> None:
-        for this_key, this_value in gate.__dict__.items():
-            if not isinstance(this_value, str):
-                continue
-            if this_value in self.params_names:
-                self.params_gates.append((gate, this_key, self.params_names.index(this_value)))
-            elif this_value in self.input_names:
-                self.input_gates.append((gate, this_key, self.input_names.index(this_value)))
+        # which attribute holds which parameter is remembered on the gate itself (_symbols): after binding,
+        # the string is gone, and transformed copies of the gate must still know their parameter
+        symbols = gate.__dict__.get('_symbols')
+        if symbols is None:
+            names = set(self.params_names) | set(self.input_names)
+            symbols = {key: value for key, value in gate.__dict__.items()
+                       if key not in ('name', 'label') and isinstance(value, str) and value in names}
+            if not symbols:
+                return
+            gate._symbols = symbols
+
+        for key, symbol in symbols.items():
+            if symbol in self.params_names:
+                self.params_gates.append((gate, key, self.params_names.index(symbol)))
+            elif symbol in self.input_names:
+                self.input_gates.append((gate, key, self.input_names.index(symbol)))
+
+    # ------------------------------------------------------------
+    def _append(self, gate: GateBase) -> None:
+        self._register_params(gate)
+        super()._append(gate)
+
+    def _clear_gates(self) -> None:
+        super()._clear_gates()
+        self.params_gates = []          # new lists: the shallow copy must not share them with the source
+        self.input_gates = []
+
+    # ------------------------------------------------------------
+    def _compose_template(self, other: Circuit, share_params: bool) -> Circuit:
+        if not isinstance(other, Ansatz):
+            return self
+
+        common = set(self.params_names) & set(other.params_names)
+        if common and not share_params:
+            raise ValueError("Both circuits use the parameter name(s) {}. Rename them, or pass share_params=True "
+                             "to make each one a single shared parameter.".format(sorted(common)))
+        if self.input_names and other.input_names and type(self) is not type(other):
+            raise ValueError("Cannot compose two different Ansatz classes that both take inputs.")
+
+        # inputs may be preprocessed by the subclass (e.g. DataReUploadingAnsatz.scale), so its class wins
+        template = copy(other if other.input_names and not self.input_names else self)
+        params = dict(zip(other.params_names, other.params_values))
+        params.update(zip(self.params_names, self.params_values))      # self wins for shared names
+        inputs = dict(zip(other.input_names, other.input_values))
+        inputs.update(zip(self.input_names, self.input_values))
+
+        template.params_names = list(dict.fromkeys(self.params_names + other.params_names))
+        template.input_names = list(dict.fromkeys(self.input_names + other.input_names))
+        self.check_validation(template.params_names, template.input_names)
+        template.params_values = np.array([params[n] for n in template.params_names], dtype=float)
+        template.input_values = np.array([inputs[n] for n in template.input_names], dtype=float)
+        return template
 
     # ------------------------------------------------------------
     def add_gate(self, gate: GateBase) -> None:
@@ -130,11 +175,9 @@ class Ansatz(Circuit):
                     if i < len(gate_copy.clbits):
                         gate_copy.clbits = [gate_copy.clbits[i]]
 
-                self._register_params(gate_copy)
-                self.gates.append(gate_copy)
+                self._append(gate_copy)
         else:
-            self._register_params(gate)
-            self.gates.append(gate)
+            self._append(gate)
 
     # ------------------------------------------------------------
     def run(self) -> np.ndarray:

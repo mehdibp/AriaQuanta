@@ -7,7 +7,7 @@ from AriaQuanta.algorithms import iqft
 
 
 # Quantum Phase Estimation Algorithm --------------------------------------------------------
-def qpe(unitary_matrix: np.ndarray, t_counting_qubits: int, namedraw: str = 'CU') -> Circuit:
+def qpe(unitary_matrix: np.ndarray, t_counting_qubits: int, label: str='U') -> Circuit:
     """
     Implements the Quantum Phase Estimation algorithm.
 
@@ -20,7 +20,7 @@ def qpe(unitary_matrix: np.ndarray, t_counting_qubits: int, namedraw: str = 'CU'
     :param unitary_matrix: The unitary operator whose eigenphase is being estimated; a
                             2^k x 2^k matrix (k target qubits, k=1 for a single-qubit unitary).
     :param t_counting_qubits: Number of counting qubits (controls the estimate's precision).
-    :param namedraw: Label to use for the controlled-unitary gate when drawing the circuit.
+    :param label: Text to use for the controlled-unitary gate when drawing the circuit.
     :return: The built Circuit (not yet run; the target qubits still need to be prepared
              in an eigenstate of unitary_matrix before qc.run()).
     """
@@ -44,7 +44,7 @@ def qpe(unitary_matrix: np.ndarray, t_counting_qubits: int, namedraw: str = 'CU'
 
     for i in range(t_counting_qubits):
         myCU = CU(unitary_matrix, control_qubits=i, target_qubits=target_qubits)
-        myCU.namedraw = namedraw
+        myCU.label = label
         for _ in range(powers[i]):
             qc | myCU
 

@@ -150,6 +150,39 @@ class CNP(_AxisRotationGate):
 
 
 # -------------------------------------------------------------------------------------------
+class CNRX(_AxisRotationGate):
+    _gate_name = 'CNRX'
+
+    def __init__(self, theta: Union[float, str], control_qubits: Union[int, List[int]], target_qubits: int=0) -> None:
+        super().__init__(phase=theta, control_qubits=control_qubits, target_qubits=target_qubits)
+
+    def _base_matrix_for_param(self, theta: float) -> np.ndarray:
+        return np.array([[np.cos(theta / 2), -1j * np.sin(theta / 2)],
+                         [-1j * np.sin(theta / 2), np.cos(theta / 2)]])
+
+# -------------------------------------------------------------------------------------------
+class CNRY(_AxisRotationGate):
+    _gate_name = 'CNRY'
+
+    def __init__(self, theta: Union[float, str], control_qubits: Union[int, List[int]], target_qubits: int=0) -> None:
+        super().__init__(phase=theta, control_qubits=control_qubits, target_qubits=target_qubits)
+
+    def _base_matrix_for_param(self, theta: float) -> np.ndarray:
+        return np.array([[np.cos(theta / 2), -np.sin(theta / 2)],
+                         [np.sin(theta / 2), np.cos(theta / 2)]])
+
+# -------------------------------------------------------------------------------------------
+class CNRZ(_AxisRotationGate):
+    _gate_name = 'CNRZ'
+
+    def __init__(self, theta: Union[float, str], control_qubits: Union[int, List[int]], target_qubits: int=0) -> None:
+        super().__init__(phase=theta, control_qubits=control_qubits, target_qubits=target_qubits)
+
+    def _base_matrix_for_param(self, theta: float) -> np.ndarray:
+        return np.array([[np.exp(-1j * theta / 2), 0.0],
+                         [0.0, np.exp(1j * theta / 2)]])
+
+# -------------------------------------------------------------------------------------------
 class CNU(GateControlN):
     def __init__(self, base_matrix: np.ndarray, control_qubits: Union[int, List[int]], target_qubits: Union[int, List[int]]):
         base_matrix = np.asarray(base_matrix, dtype=complex)
@@ -167,4 +200,3 @@ class CNU(GateControlN):
         matrix = _multi_controlled_matrix(base_matrix, control_qubits_arr.size)
 
         super().__init__(name='CNU', matrix=matrix, base_matrix=base_matrix, control_qubits=control_qubits, target_qubits=target_qubits)
-

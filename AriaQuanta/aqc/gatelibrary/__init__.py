@@ -59,6 +59,8 @@ from .gatecontrol import *
     CS,
     CSX, 
     CRX,  # supports params  
+    CRY
+    CRZ
     CCX, 
     CSWAP,
     CU,
@@ -67,10 +69,14 @@ from .gatecontrol import *
 #------------------------------------------------------------------------------------
 from .gatecontroln import *
 """
+    GateControlN
     CNX
     CNY
     CNZ
     CNP
+    CNRX
+    CNRY
+    CNRZ
     CNU
 """
 

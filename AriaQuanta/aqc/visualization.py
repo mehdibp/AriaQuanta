@@ -197,7 +197,7 @@ class CircuitVisualizer:
         gate_artist_ranges: List[Tuple[int, int, int, int, int]] = []
         for i, gate_i in enumerate(gates):
             gate_i_plot = gate_i.operation_gate if isinstance(gate_i, Operations) else gate_i
-            plot_func = self.gate_plotters.get(gate_i_plot.name, plot_default)
+            plot_func = self._get_gate_plotter(gate_i_plot)
 
             texts_before, patches_before = len(probe_ax.texts), len(probe_ax.patches)
             plot_func(probe_ax, x_ids[i], gate_i_plot, style)
@@ -326,10 +326,36 @@ def register_gate_plotter(gate_name: str) -> Callable:
     return decorator
 
 
+# Text helpers ------------------------------------------------------------------------------
+# Every plotter gets its text from here, so `label` and `dagger` work for all of them and
+# `gate.name` stays what it is: the key that selects the plotter.
+_DAGGER = '\u2020'
+
+def _gate_text(gate_i: GateBase, default: str) -> str:
+    label = getattr(gate_i, 'label', None) or default
+    if not getattr(gate_i, 'dagger', False): return label
+
+    if label.startswith('$') and label.endswith('$'):
+        return label[:-1] + r'^{\dagger}$'
+    return rf'${label}^{{\dagger}}$'
+
+def _phase_text(gate_i: GateBase, fmt: str = '{:0.2f}') -> str:
+    phase = gate_i.phase
+    if isinstance(phase, str):
+        return ('-' if gate_i.param_sign < 0 else '') + phase
+    return fmt.format(phase)
+
+def _draw_marker_text(ax: Axes, i: float, q: List[int], gate_i: GateBase, style: Dict[str, Any]) -> None:
+    # for gates drawn with markers only (SWAP family, CX, ...): show label / dagger beside the connector
+    text = _gate_text(gate_i, '')
+    if text:
+        ax.text(i + 0.22, (min(q) + max(q)) / 2 - 0.2, text, fontsize=style['small_fontsize'], ha='left', va='center')
+
+
 # General Plots -----------------------------------------------------------------------------
 def plot_default(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     for q in gate_i.qubits:
-        ax.text(i, q, gate_i.name, fontsize=style['fontsize'], ha='center', va='center',
+        ax.text(i, q, _gate_text(gate_i, gate_i.name), fontsize=style['fontsize'], ha='center', va='center',
                 bbox=dict(boxstyle='round,pad=0.5', edgecolor='black', facecolor=style['color_single']))
 
 
@@ -342,8 +368,7 @@ def plot_default(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) ->
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('G-Ph')
 def plot_gph(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
-    phase = gate_i.phase
-    this_text = '{}({:0.2f})'.format(gate_i.name, phase)
+    this_text = '{}({})'.format(_gate_text(gate_i, gate_i.name), _phase_text(gate_i))
     for q in gate_i.qubits:
         ax.text(i, q, this_text, fontsize=style['fontsize'], ha='center', va='center',
                 bbox=dict(boxstyle='round,pad=0.5', edgecolor='black', facecolor=style['color_single']))
@@ -351,7 +376,7 @@ def plot_gph(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('Xsqrt')
 def plot_xsqrt(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
-    this_text = r'$\sqrt{X}$'
+    this_text = _gate_text(gate_i, r'$\sqrt{X}$')
     for q in gate_i.qubits:
         ax.text(i, q, this_text, fontsize=style['fontsize'], ha='center', va='center',
                 bbox=dict(boxstyle='round,pad=0.5', edgecolor='black', facecolor=style['color_single']))
@@ -359,7 +384,7 @@ def plot_xsqrt(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> N
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('P')
 def plot_p(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
-    this_text = '{}({:0.2f})'.format(gate_i.name, gate_i.phase)
+    this_text = '{}({})'.format(_gate_text(gate_i, gate_i.name), _phase_text(gate_i))
     for q in gate_i.qubits:
         ax.text(i, q, this_text, fontsize=style['fontsize'], ha='center', va='center',
                 bbox=dict(boxstyle='round,pad=0.5', edgecolor='black', facecolor=style['color_single']))
@@ -369,11 +394,8 @@ def plot_p(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
 @register_gate_plotter('RY')
 @register_gate_plotter('RZ')
 def plot_axis_rotation(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
-    phase = gate_i.phase
-    gate_i_type = gate_i.name[1:]
-    name = '$R_{%s}$' % (gate_i_type)
-
-    this_text = '{}\n({})'.format(name, phase) if isinstance(phase, str) else '{}\n({:0.2f})'.format(name, phase)
+    name = _gate_text(gate_i, '$R_{%s}$' % (gate_i.name[1:]))
+    this_text = '{}\n({})'.format(name, _phase_text(gate_i))
 
     for q in gate_i.qubits:
         ax.text(i, q, this_text, fontsize=style['fontsize'], ha='center', va='center',
@@ -385,7 +407,7 @@ def plot_rot(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
     theta   = gate_i.theta
     phi     = gate_i.phi
     lambda_ = gate_i.lambda_
-    this_text = '{}\n({:0.2f},{:0.2f},{:0.2f})'.format('U', theta, phi, lambda_)
+    this_text = '{}\n({:0.2f},{:0.2f},{:0.2f})'.format(_gate_text(gate_i, 'U'), theta, phi, lambda_)
     for q in gate_i.qubits:
         ax.text(i, q, this_text, fontsize=style['fontsize'] - 1, ha='center', va='center',
                 bbox=dict(boxstyle='round,pad=0.5', edgecolor='black', facecolor=style['color_single']))
@@ -402,6 +424,7 @@ def plot_swap(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> No
     ax.plot([i, i], q, c)
     ax.plot(i, q[0], 'x', color=c, markersize=14)
     ax.plot(i, q[1], 'x', color=c, markerfacecolor='None', markersize=14)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('ISWAP')
@@ -412,6 +435,7 @@ def plot_iswap(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> N
     for qq in q:
         ax.plot(i, qq, 's', color=c, markersize=14)
         ax.plot(i, qq, 'wx', markerfacecolor='None', markersize=14)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('SWAPsqrt')
@@ -423,6 +447,7 @@ def plot_swapsqrt(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -
     ax.plot(i, q[1], 'x', color=c, markerfacecolor='None', markersize=14)
     ax.text(i, (q[0] + q[1]) / 2, '1/2', fontsize=style['small_fontsize'], ha='center', va='center',
             bbox=dict(boxstyle='circle,pad=0.5', edgecolor='black', facecolor=style['color_2q_box']))
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('ISWAPsqrt')
@@ -435,6 +460,7 @@ def plot_iswapsqrt(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) 
         ax.plot(i, qq, 'wx', markerfacecolor='None', markersize=14)
     ax.text(i, (q[0] + q[1]) / 2, '1/2', fontsize=style['small_fontsize'], ha='center', va='center',
             bbox=dict(boxstyle='circle,pad=0.5', edgecolor='black', facecolor=style['color_2q_box']))
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('SWAPalpha')
@@ -452,6 +478,7 @@ def plot_swapalpha(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) 
 
 # Rotational Gates --------------------------------------------------------------------------
 # RXX, RYY, RZZ, RXY ------------------------------------------------------------------------
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('RXX')
@@ -461,11 +488,11 @@ def plot_swapalpha(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) 
 def plot_2q_rotation(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     q = gate_i.qubits
     phase = gate_i.phase
-    name = '$R_{%s}$' % (gate_i.name[1:])
+    name = _gate_text(gate_i, '$R_{%s}$' % (gate_i.name[1:]))
 
     if isinstance(phase, str):
         this_text_1 = '%s' % (name)
-        this_text_2 = r'(%s)' % (phase)
+        this_text_2 = '(%s)' % (_phase_text(gate_i))
     else:
         angle_phi = round(phase / np.pi, 2)
         this_text_1 = '%s' % (name)
@@ -495,7 +522,7 @@ def plot_2q_rotation(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]
 def plot_2q_box(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     q = gate_i.qubits
     abbr = {'Barenco': 'Brn', 'Berkeley': 'Brk', 'Canonical': 'Can', 'Givens': 'Gvn', 'Magic': 'Mgc'}
-    this_text = abbr[gate_i.name]
+    this_text = _gate_text(gate_i, abbr[gate_i.name])
 
     q_min, q_max = min(q), max(q)
     height = abs(q[1] - q[0]) + 0.8
@@ -521,6 +548,7 @@ def plot_ccx(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
     ax.plot(i, q[2], 'o', color=c, markerfacecolor='None', markersize=20)
     ax.plot(i, q[2], '+', color=c, markerfacecolor='None', markersize=20)
     ax.plot([i, i, i], q, color=c)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('RCCX')
@@ -552,6 +580,7 @@ def plot_cswap(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> N
 
 # Gate Control Qubit ------------------------------------------------------------------------
 # CX, CZ, CP, CS, CSX, CU -------------------------------------------------------------------
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('CX')  # o---(+)
@@ -562,6 +591,7 @@ def plot_cx(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None
     ax.plot(i, q[1], 'o', color=c, markerfacecolor='None', markersize=20)
     ax.plot(i, q[1], '+', color=c, markerfacecolor='None', markersize=20)
     ax.plot([i, i], q, color=c)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('CZ')    # o----o
@@ -571,17 +601,17 @@ def plot_cz(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None
     ax.plot(i, q[0], 'o', color=c, markersize=12)
     ax.plot(i, q[1], 'o', color=c, markersize=12)
     ax.plot([i, i], q, color=c)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('CP')    # o----P(phi)
 def plot_cp(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     q = gate_i.qubits
-    phase = gate_i.phase
     c = style['color_control']
     ax.plot(i, q[0], 'o', color=c, markersize=12)
     ax.plot([i, i], q, color=c)
 
-    this_text = '{}\n({})'.format(gate_i.name, phase) if isinstance(phase, str) else '{}\n({:0.2f})'.format(gate_i.name, phase)
+    this_text = '{}\n({})'.format(_gate_text(gate_i, gate_i.name), _phase_text(gate_i))
 
     ax.text(i, q[1], this_text, fontsize=style['fontsize'], ha='center', va='center',
             bbox=dict(boxstyle='round,pad=0.4', edgecolor=c, facecolor='white'))
@@ -600,13 +630,9 @@ def plot_control_labeled(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, 
     ax.plot([i, i], q, color=c)
 
     if name in ('CRX', 'CRY', 'CRZ'):
-        axis = name[1:]           # 'RX' / 'RY' / 'RZ'
-        phase = gate_i.phase
-        this_text = '{}\n({})'.format(axis, phase) if isinstance(phase, str) else '{}\n({:0.2f})'.format(axis, phase)
-    elif name == 'CS':
-        this_text = 'S'
-    else:                          # CSX
-        this_text = r'$\sqrt{X}$'
+        this_text = '{}\n({})'.format(_gate_text(gate_i, name[1:]), _phase_text(gate_i))
+    else:
+        this_text = _gate_text(gate_i, 'S' if name == 'CS' else r'$\sqrt{X}$')
 
     ax.text(i, q[1], this_text, fontsize=style['fontsize'], ha='center', va='center',
             bbox=dict(boxstyle='round,pad=0.4', edgecolor=c, facecolor='white'))
@@ -617,13 +643,13 @@ def plot_control_labeled(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, 
 def plot_cu(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     q = gate_i.qubits
     controls = gate_i.control_qubits
-    this_text = getattr(gate_i, 'namedraw', gate_i.name)
+    this_text = _gate_text(gate_i, gate_i.name)
     c = style['color_cu']
 
     ax.plot(i, controls, 'o', color=c, markersize=12)
-    ax.plot([i, i], q, color=c)
+    ax.plot([i, i], [min(q), max(q)], color=c)
 
-    q_min, q_max = q[1], max(q)
+    q_min, q_max = min(gate_i.target_qubits), max(gate_i.target_qubits)
     height = abs(q_max - q_min) + 0.8
     width = 0.8
     rect = Rectangle((i - 0.4, q_min - 0.4), width, height, facecolor=c, zorder=2, edgecolor='k')
@@ -647,6 +673,7 @@ def plot_cnx(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
     ax.plot(i, target[0], 'o', color=c, markerfacecolor='None', markersize=20)
     ax.plot(i, target[0], '+', color=c, markerfacecolor='None', markersize=20)
     ax.plot([i, i], [min(gate_i.qubits), max(gate_i.qubits)], color=c)
+    _draw_marker_text(ax, i, gate_i.qubits, gate_i, style)
 
 # -------------------------------------------------------------------------------------------
 @register_gate_plotter('CNY')
@@ -655,7 +682,7 @@ def plot_cn_labeled(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any])
     controls = gate_i.control_qubits
     target = gate_i.target_qubits
     c = style['color_control']
-    label = gate_i.name[2]      # 'Y' or 'Z'
+    label = _gate_text(gate_i, gate_i.name[2])      # 'Y' or 'Z'
 
     for qc in controls:
         ax.plot(i, qc, 'o', color=c, markersize=12)
@@ -669,14 +696,26 @@ def plot_cnp(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
     controls = gate_i.control_qubits
     target = gate_i.target_qubits
     c = style['color_control']
-    phase = gate_i.phase
 
     for qc in controls:
         ax.plot(i, qc, 'o', color=c, markersize=12)
     ax.plot([i, i], [min(gate_i.qubits), max(gate_i.qubits)], color=c)
 
-    this_text = 'P\n({})'.format(phase) if isinstance(phase, str) else 'P\n({:0.2f})'.format(phase)
+    this_text = '{}\n({})'.format(_gate_text(gate_i, 'P'), _phase_text(gate_i))
     ax.text(i, target[0], this_text, fontsize=style['fontsize'], ha='center', va='center',
+            bbox=dict(boxstyle='round,pad=0.4', edgecolor=c, facecolor='white'))
+
+# -------------------------------------------------------------------------------------------
+@register_gate_plotter('CNRX')
+@register_gate_plotter('CNRY')
+@register_gate_plotter('CNRZ')
+def plot_cn_rotation(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
+    c = style['color_control']
+    for qc in gate_i.control_qubits:
+        ax.plot(i, qc, 'o', color=c, markersize=12)
+    ax.plot([i, i], [min(gate_i.qubits), max(gate_i.qubits)], color=c)
+    this_text = '{}\n({})'.format(_gate_text(gate_i, gate_i.name[2:]), _phase_text(gate_i))
+    ax.text(i, gate_i.target_qubits[0], this_text, fontsize=style['fontsize'], ha='center', va='center',
             bbox=dict(boxstyle='round,pad=0.4', edgecolor=c, facecolor='white'))
 
 # -------------------------------------------------------------------------------------------
@@ -684,7 +723,7 @@ def plot_cnp(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> Non
 def plot_cnu(ax: Axes, i: float, gate_i: GateBase, style: Dict[str, Any]) -> None:
     controls = gate_i.control_qubits
     target = gate_i.target_qubits
-    this_text = getattr(gate_i, 'namedraw', gate_i.name)
+    this_text = _gate_text(gate_i, gate_i.name)
     c = style['color_cu']
 
     for qc in controls:
@@ -709,7 +748,7 @@ def plot_custom(ax: Axes, i: float, gate_i: Custom, style: Dict[str, Any]) -> No
     width = 0.8
     rect = Rectangle((i - 0.4, q_min - 0.4), width, height, facecolor=style['color_custom'], zorder=2, edgecolor='k')
     ax.add_patch(rect)
-    ax.text(i - 0.4 + 0.5 * width, (q_min + q_max) / 2, gate_i.name, ha='center', va='center', fontsize=style['fontsize'])
+    ax.text(i - 0.4 + 0.5 * width, (q_min + q_max) / 2, _gate_text(gate_i, gate_i.name), ha='center', va='center', fontsize=style['fontsize'])
 
 
 # Measurement -------------------------------------------------------------------------------

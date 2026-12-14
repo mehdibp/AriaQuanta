@@ -1,6 +1,6 @@
 from typing import List, Optional, Union
 
-from AriaQuanta._utils import np, swap_qubits, swap_qubits_density, is_unitary
+from AriaQuanta._utils import np, is_unitary
 from AriaQuanta.aqc.gatelibrary.gatebase import GateBase
 from AriaQuanta.aqc.gatelibrary import X, Z, S, I, SWAP
 
@@ -56,63 +56,25 @@ class GateControl(GateBase):
                 "and therefore no numeric matrix to apply. Bind it to a numeric value first.".format(self.name)
             )
 
-        num_of_control_qubits = 1
-        num_of_target_qubits  = np.shape(self.target_qubits)[0]
-
-        remaining = num_of_qubits - num_of_control_qubits - num_of_target_qubits
-        if remaining > 0: I2 = np.identity(2 ** remaining, dtype=complex)
-        else: I2 = 1
-
-        return np.kron(self.matrix, I2)
+        # self.matrix is in the basis [control, targets...]; permute the tensor axes to the real qubit positions.
+        # (pairwise swaps give wrong results for some target orders, e.g. target_qubits=[1, 0])
+        acted = self.qubits
+        order = acted + [q for q in range(num_of_qubits) if q not in acted]
+        block = np.kron(self.matrix, np.identity(2 ** (num_of_qubits - len(acted))))
+        inverse_order = [int(i) for i in np.argsort(np.array(order))]
+        axes = inverse_order + [num_of_qubits + i for i in inverse_order]
+        dim = 2 ** num_of_qubits
+        return np.transpose(block.reshape([2] * (2 * num_of_qubits)), axes).reshape(dim, dim)
 
     # ------------------------------------------------------------
     def apply(self, num_of_qubits: int, multistate: np.ndarray) -> np.ndarray:
-        control_qubit = self.control_qubits
-        target_qubits = self.target_qubits
-        num_of_target_qubits = np.shape(target_qubits)[0]
-
-        # shift all the qubits to one ID higher, and increase the size of system to n+1
-        one_state  = np.array([[1], [0]], dtype=complex)
-        multistate = np.kron(one_state, multistate)
-        control_qubit  = control_qubit + 1
-        target_qubits  = target_qubits + 1
-        num_of_qubits += 1
-
-        multistate_swapped = swap_qubits(0, control_qubit, num_of_qubits, multistate)
-        for k1 in range(1, num_of_target_qubits + 1):
-            multistate_swapped = swap_qubits(k1, target_qubits[k1-1], num_of_qubits, multistate_swapped)
-        
-        full_matrix = self._full_matrix(num_of_qubits)
-        multistate_swapped = np.dot(full_matrix, multistate_swapped)
-
-        for k1 in reversed(range(1, num_of_target_qubits + 1)):
-            multistate_swapped = swap_qubits(target_qubits[k1-1], k1, num_of_qubits, multistate_swapped)
-        multistate = swap_qubits(control_qubit, 0, num_of_qubits, multistate_swapped)
-
-        # shift qubit IDs back down and drop the ancilla, n+1 -> n qubits
-        multistate = multistate[: int(np.size(multistate) / 2)]
-
-        return multistate
+        return np.dot(self._full_matrix(num_of_qubits), multistate)
 
     # ------------------------------------------------------------
     def apply_density(self, num_of_qubits: int, density_matrix: np.ndarray) -> np.ndarray:
-        control_qubit = self.control_qubits
-        target_qubits  = self.target_qubits
-        num_of_target_qubits = np.shape(target_qubits)[0]
-
-        density_matrix_swapped = swap_qubits_density(0, control_qubit, num_of_qubits, density_matrix)
-        for k1 in range(1, num_of_target_qubits + 1):
-            density_matrix_swapped = swap_qubits_density(k1, target_qubits[k1 - 1], num_of_qubits, density_matrix_swapped)
-
         full_matrix = self._full_matrix(num_of_qubits)
-        density_matrix_swapped = full_matrix @ density_matrix_swapped @ np.conj(full_matrix.T)
+        return full_matrix @ density_matrix @ np.conj(full_matrix.T)
 
-        for k1 in reversed(range(1, num_of_target_qubits + 1)):
-            density_matrix_swapped = swap_qubits_density(target_qubits[k1 - 1], k1, num_of_qubits, density_matrix_swapped)
-        density_matrix = swap_qubits_density(control_qubit, 0, num_of_qubits, density_matrix_swapped)
-
-        return density_matrix
-    
 
 # -------------------------------------------------------------------------------------------
 class CX(GateControl):
@@ -320,5 +282,3 @@ class CU(GateControl):
         controlled_matrix = cmatrix_1 + cmatrix_2
 
         super().__init__(name='CU', matrix=controlled_matrix, base_matrix=base_matrix, control_qubits=control_qubits, target_qubits=target_qubits)
-
-

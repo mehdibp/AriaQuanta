@@ -1,12 +1,14 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 import matplotlib.pyplot as plt
-from typing import Dict, List, Optional
+from scipy.linalg import schur
+from typing import Dict, List, Optional, Sequence
 
 from AriaQuanta._utils import np, reorder_state
 from AriaQuanta.aqc.qubit import Qubit, MultiQubit
 from AriaQuanta.aqc.measure import Measure, MeasureQubit
 from AriaQuanta.aqc.operations import Operations
 from AriaQuanta.aqc.gatelibrary import GateBase, GateSingleQubit, Custom, Barrier
+from AriaQuanta.aqc.transforms import inverse_gate, remap_gate, control_gate
 
 
 # -------------------------------------------------------------------------------------------
@@ -60,9 +62,14 @@ class Circuit:
                     if i < len(gate_copy.clbits):
                         gate_copy.clbits = [gate_copy.clbits[i]]
 
-                self.gates.append(gate_copy)
+                self._append(gate_copy)
         else:
-            self.gates.append(gate)
+            self._append(gate)
+
+    # ------------------------------------------------------------
+    def _append(self, gate: GateBase) -> None:
+        # the single place a gate enters the list -- Ansatz extends it to track parameters
+        self.gates.append(gate)
 
     # ------------------------------------------------------------
     def run(self) -> np.ndarray:
@@ -152,6 +159,148 @@ class Circuit:
         return qc_copy
 
     # ------------------------------------------------------------
+    # Transforms. All of them return a NEW circuit of the same class (an Ansatz stays an Ansatz,
+    # with its parameters); self is never modified. Gate-level logic lives in aqc/transforms.py.
+    # ------------------------------------------------------------
+    def inverse(self) -> "Circuit":
+        """U^dagger: the gates reversed, each one inverted."""
+        self._require_default_state('inverse')
+        return self._with_gates([inverse_gate(g) for g in reversed(self.gates)])
+
+    # ------------------------------------------------------------
+    def reverse_ops(self) -> "Circuit":
+        """The same operations in reverse order (NOT inverted)."""
+        return self._with_gates([deepcopy(g) for g in reversed(self.gates)])
+
+    # ------------------------------------------------------------
+    def reverse_bits(self) -> "Circuit":
+        """Mirrors the qubit order (q -> n-1-q), initial state included. Classical bit names are kept."""
+        mapping = {q: self.num_of_qubits - 1 - q for q in range(self.num_of_qubits)}
+        new = self._with_gates([remap_gate(g, mapping) for g in self.gates])
+        new.initial_state = new.statevector = reorder_state(self.initial_state)
+        new.num_of_ancilla = 0          # ancillas are by convention the LAST qubits, which is no longer true
+        return new
+
+    # ------------------------------------------------------------
+    def repeat(self, reps: int) -> "Circuit":
+        """
+        The circuit's gates `reps` times in a row (reps=0 gives an empty circuit).
+        On an Ansatz the copies SHARE parameters; note that parameter_shift_gradient is not exact
+        for a parameter used by several rotation gates.
+        """
+        if not isinstance(reps, int) or isinstance(reps, bool) or reps < 0:
+            raise ValueError("'reps' must be a non-negative int, got {!r}.".format(reps))
+        return self._with_gates([deepcopy(g) for _ in range(reps) for g in self.gates])
+
+    # ------------------------------------------------------------
+    def power(self, exponent: float, label: Optional[str]=None) -> "Circuit":
+        """
+        U^exponent. An integer exponent keeps the gate structure (repeat, or inverse().repeat for
+        negative values). A fractional one merges the circuit into a single Custom gate (principal
+        branch of the matrix power), which needs a numeric, unitary circuit without parameters.
+        """
+        if float(exponent).is_integer():
+            exponent = int(exponent)
+            return self.repeat(exponent) if exponent >= 0 else self.inverse().repeat(-exponent)
+
+        self._require_default_state('power')
+        if any(g.__dict__.get('_symbols') for g in self.gates):
+            raise ValueError("A fractional power would merge the gates and lose the circuit's parameters.")
+
+        n = self.num_of_qubits
+        unitary = np.identity(2 ** n, dtype=complex)
+        for gate in self.operations:
+            if isinstance(gate, (Measure, Operations)) or not isinstance(gate, GateBase):
+                raise ValueError("'{}' is not a unitary gate, so power() is undefined.".format(gate.name))
+            unitary = gate.apply(n, unitary)
+
+        matrix = _fractional_unitary_power(unitary, exponent)
+        merged = Custom(matrix=matrix, target_qubits=list(range(n)), name='Power')
+        merged.label = label if label is not None else 'U^{:g}'.format(exponent)
+        return Circuit(n, self.num_of_clbits, self.num_of_ancilla) | merged
+
+    # ------------------------------------------------------------
+    def control(self, num_of_controls: int=1) -> "Circuit":
+        """
+        Controlled-U. The new control qubits come FIRST (0 .. num_of_controls-1) and the original
+        qubits are shifted up by num_of_controls, as in Qiskit. All controls must be |1>.
+        """
+        if not isinstance(num_of_controls, int) or isinstance(num_of_controls, bool) or num_of_controls < 1:
+            raise ValueError("'num_of_controls' must be a positive int, got {!r}.".format(num_of_controls))
+        self._require_default_state('control')
+
+        controls = list(range(num_of_controls))
+        mapping = {q: q + num_of_controls for q in range(self.num_of_qubits)}
+        gates = [control_gate(remap_gate(g, mapping), controls) for g in self.gates]
+        return self._with_gates(gates, self.num_of_qubits + num_of_controls)
+
+    # ------------------------------------------------------------
+    def compose(self, other: "Circuit", qubits: Optional[Sequence[int]]=None, front: bool=False, 
+                share_params: bool=False) -> "Circuit":
+        """
+        self followed by other (other followed by self if front=True).
+
+        :param other: A circuit with at most as many qubits as self.
+        :param qubits: qubits[i] is the qubit of self that receives qubit i of other (default: 0, 1, ...).
+        :param front: Put other BEFORE self.
+        :param share_params: Two Ansatz circuits with a common parameter name raise by default,
+                             because the name would silently become one shared parameter.
+        :return: A new circuit; an Ansatz if either side is one.
+        """
+        if not isinstance(other, Circuit):
+            raise TypeError("'other' must be a Circuit, got {}.".format(type(other).__name__))
+        qubits = list(range(other.num_of_qubits)) if qubits is None else [int(q) for q in qubits]
+        if (len(qubits) != other.num_of_qubits or len(set(qubits)) != len(qubits)
+                or any(not 0 <= q < self.num_of_qubits for q in qubits)):
+            raise ValueError("'qubits' must list {} distinct qubits of self (0..{}), got {}."
+                             .format(other.num_of_qubits, self.num_of_qubits - 1, qubits))
+        other._require_default_state('compose')
+
+        mapping = dict(enumerate(qubits))
+        mine   = [deepcopy(g) for g in self.gates]
+        theirs = [remap_gate(g, mapping) for g in other.gates]
+        gates  = theirs + mine if front else mine + theirs
+
+        template = self._compose_template(other, share_params)
+        new = template._with_gates(gates, self.num_of_qubits)
+        new.num_of_clbits  = max(self.num_of_clbits, other.num_of_clbits)
+        new.num_of_ancilla = self.num_of_ancilla
+        new.width = new.num_of_qubits + new.num_of_clbits
+        new.initial_state = new.statevector = self.initial_state
+        return new
+
+    # ------------------------------------------------------------
+    def _compose_template(self, other: "Circuit", share_params: bool) -> "Circuit":
+        # whose class (and parameter lists) the result takes; Ansatz overrides this
+        if type(other)._compose_template is Circuit._compose_template:
+            return self
+        return other
+
+    # ------------------------------------------------------------
+    def _with_gates(self, gates: List[GateBase], num_of_qubits: Optional[int] = None) -> "Circuit":
+        new = copy(self)                        # shallow: keeps the subclass and its settings
+        if num_of_qubits is not None and num_of_qubits != self.num_of_qubits:
+            new.num_of_qubits = num_of_qubits
+            new.width = num_of_qubits + new.num_of_clbits
+            new.initial_state = MultiQubit(num_of_qubits).multistate
+        new.statevector = new.initial_state
+        new.measurequbit_values = {}
+        new._clear_gates()
+        for gate in gates:
+            new._append(gate)
+        return new
+
+    def _clear_gates(self) -> None:
+        self.gates = []
+
+    # ------------------------------------------------------------
+    def _require_default_state(self, what: str) -> None:
+        zero = MultiQubit(self.num_of_qubits).multistate
+        if not np.allclose(self.initial_state, zero):
+            raise ValueError("{}() is undefined for a circuit with a custom initial state (e.g. amplitude_encoding): "
+                             "the preparation of that state is not made of gates.".format(what))
+
+    # ------------------------------------------------------------
     def get_depth(self) -> int:
         levels = [0] * self.num_of_qubits   # The last layer in which each qubit was involved
         for gate in self.operations:
@@ -197,8 +346,8 @@ class Circuit:
         gatesinfo_dict: Dict[str, int] = {}
 
         for gate in self.operations:
-            if gate.name in gatesinfo_dict: gatesinfo_dict[gate.name] += 1
-            else:                           gatesinfo_dict[gate.name]  = 1  
+            key = gate.name + ('\u2020' if getattr(gate, 'dagger', False) else '')
+            gatesinfo_dict[key] = gatesinfo_dict.get(key, 0) + 1
         return gatesinfo_dict
 
     @property
@@ -216,6 +365,15 @@ class Circuit:
     @property
     def depth(self) -> int:
         return self.get_depth()
+
+
+# -------------------------------------------------------------------------------------------
+def _fractional_unitary_power(unitary: np.ndarray, exponent: float) -> np.ndarray:
+    # a unitary matrix is normal, so its complex Schur form is diagonal (stable for repeated eigenvalues)
+    triangular, vectors = schur(unitary, output='complex')
+    angles = np.angle(np.diag(triangular))
+    angles = np.where(angles < -np.pi + 1e-9, np.pi, angles)     # -1 always takes the +pi branch
+    return (vectors * np.exp(1j * exponent * angles)) @ vectors.conj().T
 
 
 # -------------------------------------------------------------------------------------------

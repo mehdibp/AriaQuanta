@@ -102,7 +102,7 @@ def fubini_study_metric(ansatz: Ansatz, state_fn: Callable[[Ansatz], np.ndarray]
         finally:
             setattr(gate, key, base_angle)                                # always put this gate back
             gate.update_matrix()
-        d_psi[index] += (psi_plus - psi_minus) / (4.0 * np.sin(_SHIFT / 2.0))
+        d_psi[index] += gate.param_sign * (psi_plus - psi_minus) / (4.0 * np.sin(_SHIFT / 2.0))
 
     overlap = np.conj(d_psi) @ d_psi.T                                    # <d_i psi | d_j psi>
     berry   = np.conj(d_psi) @ psi                                        # <d_i psi | psi>
