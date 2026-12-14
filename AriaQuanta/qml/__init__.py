@@ -51,6 +51,8 @@ from .kernels import (
     QuantumKernel,
     FidelityQuantumKernel,
     ComputeUncomputeKernel,
+    ProjectedQuantumKernel,
+    bloch_vectors,
     make_psd,
 )
 
@@ -98,7 +100,7 @@ from .training import (
     binary_crossentropy_loss,
     categorical_crossentropy_loss,
     get_loss,
-    
+
     Optimizer,
     GradientDescent,
     Adagrad,
