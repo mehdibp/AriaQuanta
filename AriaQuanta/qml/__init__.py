@@ -12,7 +12,8 @@
 #                          parameters, but distinguished by their specific "repeated H + diagonal Pauli evolution" 
 #                          structure and their usual purpose (quantum kernels)
 #     kernels/          <- quantum kernels k(x, y) built on a feature map (base.py: QuantumKernel,
-#                          fidelity.py: FidelityQuantumKernel). Data-only, nothing trainable here
+#                          fidelity.py: FidelityQuantumKernel, compute_uncompute.py:
+#                          ComputeUncomputeKernel). Data-only, nothing trainable here
 #     ansatz/           <- trainable/variational circuits (hardware-efficient, data
 #                          re-uploading -- the latter is a hybrid: data AND weights)
 #     gradients/        <- everything about differentiating a model, in the same shape as training/:
@@ -49,6 +50,7 @@ from .feature_map import (
 from .kernels import (
     QuantumKernel,
     FidelityQuantumKernel,
+    ComputeUncomputeKernel,
     make_psd,
 )
 

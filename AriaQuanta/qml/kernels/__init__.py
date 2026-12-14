@@ -2,3 +2,4 @@
 
 from .base import QuantumKernel, make_psd
 from .fidelity import FidelityQuantumKernel
+from .compute_uncompute import ComputeUncomputeKernel
