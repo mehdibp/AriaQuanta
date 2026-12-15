@@ -27,3 +27,13 @@ from .optimizer import (
     register_optimizer,
     get_optimizer,
 )
+
+from .kernel_loss import (
+    KernelLoss,
+    KernelTargetAlignment,
+    kernel_target_alignment,
+    target_kernel,
+    KERNEL_LOSS_REGISTRY,
+    register_kernel_loss,
+    get_kernel_loss,
+)

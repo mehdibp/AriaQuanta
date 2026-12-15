@@ -7,6 +7,8 @@
 #   parameter_shift.py  -- generic estimators the plug-ins are built on (also usable on their own,
 #   spsa.py                e.g. by VQE/QAOA): no models, no registries
 #   natural_gradient.py
+#   state_derivative.py -- exact |d_i psi> of a circuit's state (shared by the metric above and by
+#                          the exact Gram-matrix gradient of qml.kernels.TrainableFidelityQuantumKernel)
 # Importing methods.py is what registers them.
 
 from .base import (
@@ -34,6 +36,10 @@ from .parameter_shift import (
 from .spsa import (
     spsa_gradient,
     spsa_perturbation_schedule,
+)
+
+from .state_derivative import (
+    state_derivatives,
 )
 
 from .natural_gradient import (

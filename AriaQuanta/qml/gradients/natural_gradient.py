@@ -2,6 +2,7 @@ from typing import Callable, List, Optional, Union
 
 from AriaQuanta._utils import np
 from AriaQuanta.aqc.ansatz import Ansatz
+from AriaQuanta.qml.gradients.state_derivative import state_derivatives, SUPPORTED_GATES      # SUPPORTED_GATES: kept importable from here
 
 
 # -------------------------------------------------------------------------------------------
@@ -43,14 +44,6 @@ from AriaQuanta.aqc.ansatz import Ansatz
 # -------------------------------------------------------------------------------------------
 
 
-# gates exp(-i * phi * G) with G^2 = 1/4 (two eigenvalues +/- 1/2): the two-term derivative above is exact.
-# Deliberately NOT included: P (generator eigenvalues 0/1), controlled rotations CRX/CRY/CRZ/CP/CNP
-# (three eigenvalues -- the two-term rule is not exact for them), RXY, Ruccsd, ...
-SUPPORTED_GATES = ('RX', 'RY', 'RZ', 'RXX', 'RYY', 'RZZ')
-
-_SHIFT = np.pi / 2
-
-
 # -------------------------------------------------------------------------------------------
 def fubini_study_metric(ansatz: Ansatz, state_fn: Callable[[Ansatz], np.ndarray],
                         params_values: Optional[Union[List[float], np.ndarray]] = None) -> np.ndarray:
@@ -73,36 +66,7 @@ def fubini_study_metric(ansatz: Ansatz, state_fn: Callable[[Ansatz], np.ndarray]
     :param params_values: Point to evaluate the metric at. Defaults to ansatz.params_values.
     :return: Array of shape (P, P).
     """
-    _check_validation(ansatz, state_fn)
-
-    if params_values is None: base_values = np.array(ansatz.params_values, dtype=float).copy()
-    else: base_values = np.asarray(params_values, dtype=float).flatten().copy()
-    if base_values.size != len(ansatz.params_names):
-        raise ValueError(
-            "'params_values' must have length {} (= number of ansatz parameters), got {}."
-            .format(len(ansatz.params_names), base_values.size)
-        )
-    _check_supported_gates(ansatz)
-
-    ansatz.set_params_values(base_values)
-    psi = _as_state(state_fn(ansatz))
-
-    num_of_params = len(ansatz.params_names)
-    d_psi = np.zeros((num_of_params, psi.size), dtype=complex)           # row i: |d_i psi>
-    for gate, key, index in ansatz.params_gates:
-        base_angle = getattr(gate, key)
-        try:
-            setattr(gate, key, base_angle + _SHIFT)
-            gate.update_matrix()
-            psi_plus = _as_state(state_fn(ansatz))
-
-            setattr(gate, key, base_angle - _SHIFT)
-            gate.update_matrix()
-            psi_minus = _as_state(state_fn(ansatz))
-        finally:
-            setattr(gate, key, base_angle)                                # always put this gate back
-            gate.update_matrix()
-        d_psi[index] += gate.param_sign * (psi_plus - psi_minus) / (4.0 * np.sin(_SHIFT / 2.0))
+    psi, d_psi = state_derivatives(ansatz, state_fn, params_values)       # |psi> and the rows |d_i psi>, exact
 
     overlap = np.conj(d_psi) @ d_psi.T                                    # <d_i psi | d_j psi>
     berry   = np.conj(d_psi) @ psi                                        # <d_i psi | psi>
@@ -137,28 +101,3 @@ def natural_gradient(gradient: np.ndarray, metric: np.ndarray, regularization: f
         raise ValueError("'gradient' and 'metric' must not contain NaN or Inf values.")
 
     return np.linalg.solve(metric + regularization * np.eye(gradient.size), gradient)
-
-
-# validations / helpers ----------------------------------------------------------------------
-def _check_validation(ansatz: Ansatz, state_fn: Callable) -> None:
-    if not isinstance(ansatz, Ansatz):
-        raise TypeError("'ansatz' must be an Ansatz instance, got {}.".format(type(ansatz).__name__))
-    if not callable(state_fn):
-        raise TypeError("'state_fn' must be callable, got {}.".format(type(state_fn).__name__))
-
-def _check_supported_gates(ansatz: Ansatz) -> None:
-    unsupported = sorted({gate.name for gate, _, _ in ansatz.params_gates if gate.name not in SUPPORTED_GATES})
-    if unsupported:
-        raise NotImplementedError(
-            "fubini_study_metric supports trainable gates {} only (their generators have two eigenvalues +/-1/2, "
-            "so the two-term derivative is exact); this ansatz also has {}.".format(list(SUPPORTED_GATES), unsupported)
-        )
-
-def _as_state(state: np.ndarray) -> np.ndarray:
-    state = np.asarray(state, dtype=complex).reshape(-1)
-    if not np.isclose(np.vdot(state, state).real, 1.0, atol=1e-8):
-        raise ValueError(
-            "state_fn must return a normalized statevector (|psi|^2 = {:.6f}); the metric formula assumes a unitary circuit."
-            .format(np.vdot(state, state).real)
-        )
-    return state

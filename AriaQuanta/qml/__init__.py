@@ -13,16 +13,21 @@
 #                          structure and their usual purpose (quantum kernels)
 #     kernels/          <- quantum kernels k(x, y) built on a feature map (base.py: QuantumKernel,
 #                          fidelity.py: FidelityQuantumKernel, compute_uncompute.py:
-#                          ComputeUncomputeKernel). Data-only, nothing trainable here
+#                          ComputeUncomputeKernel, projected.py:
+#                          ProjectedQuantumKernel, trainable.py: TrainableFidelityQuantumKernel -- the only
+#                          kernel with weights; they are trained by models/kernel_trainer.py)
 #     ansatz/           <- trainable/variational circuits (hardware-efficient, data
 #                          re-uploading -- the latter is a hybrid: data AND weights)
 #     gradients/        <- everything about differentiating a model, in the same shape as training/:
 #                          base.py (GradientMethod / GradientTransform + registries), and one file per
-#                          method: parameter_shift.py, spsa.py, natural_gradient.py
-#     training/         <- loss functions and optimizers (registries)
+#                          method: parameter_shift.py, spsa.py, natural_gradient.py; state_derivative.py
+#                          holds the exact |d_i psi> they and the trainable kernel share
+#     training/         <- loss functions, kernel losses (kernel-target alignment) and optimizers (registries)
 #     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients),
 #                          plus the kernel machines (QuantumKernel + a Gram-matrix solver, shared logic in
-#                          kernel_machine.py): QSVC / QSVR on scikit-learn, PegasosQSVC in pure numpy
+#                          kernel_machine.py): QSVC / QSVR on scikit-learn, PegasosQSVC in pure numpy; and
+#                          KernelTrainer (tunes a TrainableFidelityQuantumKernel's weights)
+#     diagnostics/      <- analysis tools: barren plateaus (barren_plateau.py)
 #     circuits/         <- general PQC infrastructure                           (not yet implemented)
 #
 # Dependency direction:   models  -->  gradients / training / kernels / feature_map / ansatz  -->  aqc
@@ -52,6 +57,7 @@ from .kernels import (
     FidelityQuantumKernel,
     ComputeUncomputeKernel,
     ProjectedQuantumKernel,
+    TrainableFidelityQuantumKernel,
     bloch_vectors,
     make_psd,
 )
@@ -85,6 +91,7 @@ from .gradients import (
     spsa_perturbation_schedule,
     fubini_study_metric,
     natural_gradient,
+    state_derivatives,
 )
 
 from .training import (
@@ -100,6 +107,12 @@ from .training import (
     binary_crossentropy_loss,
     categorical_crossentropy_loss,
     get_loss,
+
+    KernelLoss,
+    KernelTargetAlignment,
+    kernel_target_alignment,
+    target_kernel,
+    get_kernel_loss,
 
     Optimizer,
     GradientDescent,
@@ -124,6 +137,7 @@ from .models import (
     QSVC,
     QSVR,
     PegasosQSVC,
+    KernelTrainer,
 
     save_params,
     load_params,
