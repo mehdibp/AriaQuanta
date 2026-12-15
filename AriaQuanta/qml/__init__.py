@@ -27,7 +27,8 @@
 #                          plus the kernel machines (QuantumKernel + a Gram-matrix solver, shared logic in
 #                          kernel_machine.py): QSVC / QSVR on scikit-learn, PegasosQSVC in pure numpy; and
 #                          KernelTrainer (tunes a TrainableFidelityQuantumKernel's weights)
-#     diagnostics/      <- analysis tools: barren plateaus (barren_plateau.py)
+#     diagnostics/      <- analysis tools: barren plateaus (barren_plateau.py) and quantum kernels (kernels.py:
+#                          concentration scan, dimension, model complexity, geometric difference)
 #     circuits/         <- general PQC infrastructure                           (not yet implemented)
 #
 # Dependency direction:   models  -->  gradients / training / kernels / feature_map / ansatz  -->  aqc
@@ -153,4 +154,20 @@ from .diagnostics import (
     BarrenPlateauScan,
     barren_plateau_scan,
     plot_barren_plateau,
+
+    normalize_kernel,
+    gram_matrix_statistics,
+    KernelConcentrationStatistics,
+    kernel_concentration_statistics,
+    KernelConcentrationScan,
+    kernel_concentration_scan,
+    plot_kernel_concentration,
+    kernel_dimension,
+    model_complexity,
+    geometric_difference,
+    geometric_training_error,
+    regularized_geometric_difference,
+    rbf_gram_matrix,
+    classical_geometric_difference,
+    engineered_labels,
 )
