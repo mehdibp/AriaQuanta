@@ -26,9 +26,8 @@ from AriaQuanta.aqc.ansatz import Ansatz
 # -------------------------------------------------------------------------------------------
 
 
-def spsa_gradient(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], float],
-                   c: float = 0.1, seed: Optional[int] = None,
-                   params_values: Optional[Union[List[float], np.ndarray]] = None) -> np.ndarray:
+def spsa_gradient(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], float], c: float=0.1, seed: Optional[int]=None,
+                  params_values: Optional[Union[List[float], np.ndarray]]=None) -> np.ndarray:
     """
     One SPSA gradient estimate: a single random simultaneous perturbation of *every*
     parameter (a Rademacher vector delta, each component +/-1), evaluated at
@@ -59,27 +58,39 @@ def spsa_gradient(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], float],
                     (whatever was last bound via set_params_values).
     :return: Gradient estimate, same length/order as ansatz.params_names.
     """
+    def scalar_evaluate_fn(a: Ansatz) -> List[float]:
+        return [float(evaluate_fn(a))]
+
+    _check_validation(ansatz, evaluate_fn, c)
+    return spsa_jacobian(ansatz, scalar_evaluate_fn, c=c, seed=seed, params_values=params_values)[0]
+
+
+# -------------------------------------------------------------------------------------------
+def spsa_jacobian(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], Union[List[float], np.ndarray]], c: float=0.1, 
+                  seed: Optional[int]=None, params_values: Optional[Union[List[float], np.ndarray]]=None) -> np.ndarray:
+    """
+    One SPSA estimate of the Jacobian J[k, i] = d f_k / d theta_i of a vector-valued readout:
+    2 evaluations of evaluate_fn, whatever K and P are. spsa_gradient is its K = 1 case (same
+    parameters). A single estimate is very noisy: average several for a usable Jacobian.
+
+    :return: Array of shape (K, P).
+    """
     _check_validation(ansatz, evaluate_fn, c)
     base_values = _resolve_base_values(ansatz, params_values)
-    n = len(ansatz.params_names)
 
     rng = np.random.default_rng(seed)
-    delta = rng.choice(np.array([-1.0, 1.0]), size=n)   # Rademacher perturbation, as SPSA requires
+    delta = rng.choice(np.array([-1.0, 1.0]), size=len(ansatz.params_names))    # Rademacher perturbation
 
     try:
         ansatz.set_params_values(base_values + c * delta)
-        f_plus = float(evaluate_fn(ansatz))
+        f_plus = np.asarray(evaluate_fn(ansatz), dtype=float).reshape(-1)
 
         ansatz.set_params_values(base_values - c * delta)
-        f_minus = float(evaluate_fn(ansatz))
-
-        gradient = (f_plus - f_minus) / (2.0 * c * delta)
+        f_minus = np.asarray(evaluate_fn(ansatz), dtype=float).reshape(-1)
     finally:
-        # leave the ansatz bound to the point the gradient was taken at, regardless of
-        # whether evaluate_fn raised partway through the two evaluations above
-        ansatz.set_params_values(base_values)
+        ansatz.set_params_values(base_values)       # leave the ansatz where it was
 
-    return gradient
+    return np.outer(f_plus - f_minus, 1.0 / (2.0 * c * delta))
 
 
 # -------------------------------------------------------------------------------------------

@@ -23,7 +23,7 @@
 #                          method: parameter_shift.py, spsa.py, natural_gradient.py; state_derivative.py
 #                          holds the exact |d_i psi> they and the trainable kernel share
 #     training/         <- loss functions, kernel losses (kernel-target alignment) and optimizers (registries)
-#     models/           <- QNN (forward only) and VQC (QNN + output map + loss + optimizer + gradients),
+#     models/           <- QNN (forward / backward) and VQC (QNN + output map + loss + optimizer + gradients),
 #                          plus the kernel machines (QuantumKernel + a Gram-matrix solver, shared logic in
 #                          kernel_machine.py): QSVC / QSVR on scikit-learn, PegasosQSVC in pure numpy; and
 #                          KernelTrainer (tunes a TrainableFidelityQuantumKernel's weights)
@@ -70,8 +70,6 @@ from .ansatz import (
 )
 
 from .gradients import (
-    DifferentiableModel,
-
     GradientMethod,
     ParameterShiftGradient,
     SPSAGradient,
@@ -89,6 +87,7 @@ from .gradients import (
     parameter_shift_jacobian,
     parameter_shift_gradient_expectation,
     spsa_gradient,
+    spsa_jacobian,
     spsa_perturbation_schedule,
     fubini_study_metric,
     natural_gradient,

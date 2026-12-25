@@ -4,7 +4,7 @@ import pytest
 from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.gatelibrary import RX, RY, RZ, CX, P
-from AriaQuanta.qml.gradients import fubini_study_metric, natural_gradient, sample_metric, NaturalGradient
+from AriaQuanta.qml.gradients import fubini_study_metric, natural_gradient, NaturalGradient
 from AriaQuanta.qml.models.qnn import QNN
 from AriaQuanta.qml.models.vqc import VQC, SoftmaxOutputMap
 from AriaQuanta.qml.training.loss import CategoricalCrossEntropyLoss
@@ -204,7 +204,7 @@ def test_natural_gradient_validation(gradient, metric, regularization):
         natural_gradient(gradient, metric, regularization=regularization)
 
 
-# sample_metric (the model-level helper, formerly QNN.metric) -------------------------------------------------------------
+# metric of a model circuit (feature map + ansatz) -------------------------------------------------------------
 @pytest.mark.qiskit
 def test_sample_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz, ry_feature_map, three_observables, exact_measurements):
     qi = pytest.importorskip('qiskit')
@@ -232,6 +232,10 @@ def test_sample_metric_includes_the_feature_map_and_matches_qiskit(ry_cx_ansatz,
         assert metric.shape == (N * REPS, N * REPS)
         np.testing.assert_allclose(metric, finite_difference_metric(circuit_of(x), theta), atol=1e-7)
     np.testing.assert_allclose(qnn.params_values, theta)                       # weights untouched
+
+
+def sample_metric(qnn, x):
+    return fubini_study_metric(qnn.ansatz, lambda _ansatz: qnn.build_circuit(x).run())
 
 
 # VQC(gradient_transform=NaturalGradient()) ----------------------------------------------------------------------------------------------

@@ -121,6 +121,8 @@ class Ansatz(Circuit):
 
     # ------------------------------------------------------------
     def _append(self, gate: GateBase) -> None:
+        if any(g is gate for g in self.gates):      # the same object added twice: keep the two independent
+            gate = deepcopy(gate)
         self._register_params(gate)
         super()._append(gate)
 

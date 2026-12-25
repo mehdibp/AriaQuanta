@@ -23,8 +23,8 @@ def qiskit_state(num_of_qubits, build):
 def test_parameter_names_and_order():
     ansatz = HardwareEfficientAnsatz(3, rotation=('RY', 'RZ'), reps=2)
     assert len(ansatz.params_names) == (2 + 1) * 3 * 2                  # reps + 1 rotation layers
-    assert ansatz.params_names[:3] == ['theta_l0_q0_RY', 'theta_l0_q0_RZ', 'theta_l0_q1_RY']
-    assert ansatz.params_names[-1] == 'theta_l2_q2_RZ'
+    assert ansatz.params_names[:3] == ['\\theta_{l_0q_0Y_0}', '\\theta_{l_0q_0Z_1}', '\\theta_{l_0q_1Y_0}']
+    assert ansatz.params_names[-1] == '\\theta_{l_2q_2Z_1}'
     assert len(set(ansatz.params_names)) == len(ansatz.params_names)
 
 @pytest.mark.parametrize('reps', [0, 1, 3])

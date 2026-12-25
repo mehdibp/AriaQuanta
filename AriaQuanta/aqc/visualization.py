@@ -32,7 +32,7 @@ DEFAULT_STYLE: Dict[str, Any] = {
     'fontsize':         12,
     'small_fontsize':   10,
     'figsize_scale_x':  1.4,
-    'figsize_scale_y':  0.9,
+    'figsize_scale_y':  1.2,
     # -- column auto-width (see CircuitVisualizer._layout_columns) -------------------------
     'auto_column_width':   True,  # widen a column when one of its gates would otherwise overlap its neighbours
     'column_width_margin': 1.15,  # extra breathing room applied on top of a gate's measured width
@@ -59,7 +59,7 @@ class CircuitVisualizer:
         style = self.style
 
         clbit_row = self._classical_bit_rows(gates)
-        num_of_clbit_rows = len(clbit_row)
+        num_of_clbit_rows = 1 if clbit_row else 0
         total_rows = num_of_qubits + num_of_clbit_rows
 
         if not gates:
@@ -339,10 +339,10 @@ def _gate_text(gate_i: GateBase, default: str) -> str:
         return label[:-1] + r'^{\dagger}$'
     return rf'${label}^{{\dagger}}$'
 
-def _phase_text(gate_i: GateBase, fmt: str = '{:0.2f}') -> str:
+def _phase_text(gate_i: GateBase, fmt: str='{:0.2f}') -> str:
     phase = gate_i.phase
     if isinstance(phase, str):
-        return ('-' if gate_i.param_sign < 0 else '') + phase
+        return ('-' if gate_i.param_sign < 0 else '') + f'${phase}$'
     return fmt.format(phase)
 
 def _draw_marker_text(ax: Axes, i: float, q: List[int], gate_i: GateBase, style: Dict[str, Any]) -> None:

@@ -1,20 +1,15 @@
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Protocol, Sequence, Tuple, Type, Union, TYPE_CHECKING
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
 
 from AriaQuanta._utils import np
-from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
-
-if TYPE_CHECKING:       # type hints only -- gradients must never depend on models/ at runtime
-    from AriaQuanta.qml.models.vqc import OutputMap
-    from AriaQuanta.qml.training.loss import Loss
 
 
 # -------------------------------------------------------------------------------------------
 # The common interface of everything in AriaQuanta.qml.gradients that VQC.fit() can plug in --
 # the same pattern as qml.training.loss (Loss) and qml.training.optimizer (Optimizer):
 #
-#   GradientMethod     how d(loss)/d(theta) of ONE sample is obtained
+#   GradientMethod     how d(raw outputs)/d(theta) of ONE sample is obtained
 #                      ('parameter_shift', 'spsa', ...)
 #   GradientTransform  how a batch gradient is reshaped before the optimizer sees it
 #                      ('natural_gradient', ...)
@@ -25,8 +20,8 @@ if TYPE_CHECKING:       # type hints only -- gradients must never depend on mode
 # get_gradient_transform(...) and the two registries below.
 #
 # Dependency direction:   models (QNN, VQC)  -->  gradients  -->  aqc
-# This package never imports qnn.py or vqc.py. What it needs from a model is only the small
-# DifferentiableModel interface below, which AriaQuanta.qml.models.qnn.QNN satisfies (duck typing).
+# This package knows nothing about models. What it receives is the trainable Ansatz plus plain
+# callables that run whatever circuit the caller built around it.
 #
 # Adding a new method/transform: ONE new class (usually in its own file here), decorated with the
 # matching register_* decorator, and exported from __init__.py. Nothing else changes -- no `if`
@@ -34,24 +29,13 @@ if TYPE_CHECKING:       # type hints only -- gradients must never depend on mode
 # -------------------------------------------------------------------------------------------
 
 
-class DifferentiableModel(Protocol):
-    """What a gradient method / transform needs to know about a model (QNN satisfies this)."""
-    ansatz: Ansatz
-
-    def forward_sample(self, x: np.ndarray) -> np.ndarray:
-        """The K raw observable expectation values of ONE sample, shape (K,)."""
-        ...
-
-    def build_circuit(self, x: np.ndarray) -> Circuit:
-        """The full circuit (feature map + ansatz) prepared for ONE sample."""
-        ...
-
-
 # -------------------------------------------------------------------------------------------
 class GradientMethod(ABC):
     """
-    How VQC.fit() obtains d(loss)/d(theta) for ONE sample. Stateful across calls if it needs to be
-    (SPSA's decaying perturbation schedule), so one instance belongs to one training run.
+    How the raw outputs of a circuit are differentiated with respect to its weights. It knows nothing
+    about models or losses: VQC applies the chain rule to jacobian(), and backward() returns it.
+    Stateful across calls if it needs to be (SPSA's decaying perturbation schedule), so one instance
+    belongs to one training run.
     """
     name: str = ''
 
@@ -59,13 +43,13 @@ class GradientMethod(ABC):
         """Called once before every optimizer step (i.e. before each batch). Hook for step-dependent state; no-op by default."""
 
     @abstractmethod
-    def sample_gradient(self, model: DifferentiableModel, output_map: "OutputMap", loss: "Loss",
-                        x: np.ndarray, y_true: np.ndarray) -> Tuple[np.ndarray, float]:
+    def jacobian(self, ansatz: Ansatz, forward_fn: Callable[[], np.ndarray]) -> np.ndarray:
         """
-        :param model: The model being trained (see DifferentiableModel).
-        :param x: One sample, shape (n_features,).
-        :param y_true: That sample's target as a 1-D array: shape (1,) for a label / scalar target, (K,) for one-hot / multi-output.
-        :return: (gradient of shape (P,), loss value at the current weights). The ansatz must be left bound to its current weights.
+        d(raw)/d(theta) of ONE sample, shape (K, P), obtained the way this method obtains derivatives.
+        This is what QNN.backward / VQC.backward return.
+
+        :param ansatz: The trainable circuit, bound to its current weights (and left that way).
+        :param forward_fn: Callable() -> raw outputs (K,) at the ansatz's current parameters.
         """
         raise NotImplementedError
 
@@ -79,11 +63,12 @@ class GradientTransform(ABC):
     name: str = ''
 
     @abstractmethod
-    def __call__(self, gradient: np.ndarray, model: DifferentiableModel, X_batch: np.ndarray) -> np.ndarray:
+    def __call__(self, gradient: np.ndarray, ansatz: Ansatz,
+                 state_fns: Sequence[Callable[[Ansatz], np.ndarray]]) -> np.ndarray:
         """
         :param gradient: The batch-averaged gradient, shape (P,).
-        :param model: The model being trained, bound to its current weights.
-        :param X_batch: The samples the gradient was averaged over, shape (batch_size, n_features).
+        :param ansatz: The trainable circuit, bound to its current weights.
+        :param state_fns: One callable per sample of the batch, state_fn(ansatz) -> statevector of that sample's circuit.
         :return: The gradient to hand to the optimizer, shape (P,).
         """
         raise NotImplementedError

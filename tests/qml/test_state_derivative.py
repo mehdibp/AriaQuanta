@@ -31,6 +31,25 @@ def test_derivatives_match_central_differences_including_shared_parameters():
     ansatz.set_params_values(theta)
     np.testing.assert_allclose(psi, run_state(ansatz), atol=1e-14)
 
+def test_gates_of_an_inverted_ansatz_flip_the_sign_of_their_derivative():
+    # Circuit.inverse() keeps the parameter names but binds -theta (gate.param_sign = -1)
+    ansatz = shared_parameter_ansatz()
+    ansatz.set_params_values([0.6, -0.9])
+    inverse = ansatz.inverse()
+    assert any(gate.param_sign == -1 for gate, _, _ in inverse.params_gates)
+
+    theta, h = np.array([0.3, 1.1]), 1e-6
+    _, d_psi = state_derivatives(inverse, run_state, params_values=theta)
+    for i in range(2):
+        plus, minus = theta.copy(), theta.copy()
+        plus[i] += h
+        minus[i] -= h
+        inverse.set_params_values(plus)
+        state_plus = run_state(inverse)
+        inverse.set_params_values(minus)
+        state_minus = run_state(inverse)
+        np.testing.assert_allclose(d_psi[i], (state_plus - state_minus) / (2 * h), atol=1e-8)
+
 def test_a_normalized_state_has_an_imaginary_overlap_with_its_derivative():
     ansatz = shared_parameter_ansatz()
     psi, d_psi = state_derivatives(ansatz, run_state, params_values=[0.3, 1.2])

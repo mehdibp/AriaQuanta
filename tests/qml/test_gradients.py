@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 
 from AriaQuanta.aqc.ansatz import Ansatz
-from AriaQuanta.aqc.gatelibrary import RY
+from AriaQuanta.aqc.gatelibrary import RY, RX, H, CRX, CNRY, RXX, RXY, Ruccsd
+from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.gradients.parameter_shift import parameter_shift_gradient, parameter_shift_jacobian
-from AriaQuanta.qml.gradients.spsa import spsa_gradient, spsa_perturbation_schedule
+from AriaQuanta.qml.gradients.spsa import spsa_gradient, spsa_jacobian, spsa_perturbation_schedule
 
 
 @pytest.fixture
@@ -129,3 +130,43 @@ def test_spsa_perturbation_schedule():
     for bad in [dict(k=-1), dict(k=1, c=0.0), dict(k=1, gamma=0.0), dict(k=1.5)]:
         with pytest.raises(ValueError):
             spsa_perturbation_schedule(**bad)
+
+
+# shared parameters and gates that need another rule, against central differences --------------------------
+def _expectation(obs, n):
+    matrix = Hamiltonian([(obs, 1.0)]).matrix(n)
+    def f(ansatz):
+        psi = np.asarray(ansatz.run()).reshape(-1)
+        return [np.real(np.vdot(psi, matrix @ psi))]
+    return f
+
+def _shared():
+    a = Ansatz(1, ['a']); a | RY('a', 0) | RY('a', 0); return a, 'Z0'
+def _same_object_twice():
+    a = Ansatz(2, ['a']); gate = RXX('a', 0, 1); a | gate | gate; return a, 'Z0'
+def _controlled():
+    a = Ansatz(2, ['a']); a | H(0) | CRX('a', 0, 1); return a, 'X0'
+def _multi_controlled():
+    a = Ansatz(2, ['a']); a | H(0) | CNRY('a', [0], 1) | RY('a', 1); return a, 'X0'
+def _rxy():
+    a = Ansatz(2, ['a']); a | H(0) | RXY('a', 0, 1); return a, 'X1'
+def _ruccsd():
+    a = Ansatz(2, ['a']); a | Ruccsd('a', 0, 1); return a, 'Z0'
+def _inverted():
+    a = Ansatz(1, ['a']); a | RY('a', 0) | RX(0.4, 0); a.set_params_values([0.1]); return a.inverse(), 'Z0'
+
+@pytest.mark.parametrize('build', [_shared, _same_object_twice, _controlled, _multi_controlled, _rxy, _ruccsd, _inverted])
+def test_parameter_shift_is_exact(build):
+    ansatz, obs = build()
+    f, theta, h = _expectation(obs, ansatz.num_of_qubits), 0.7, 1e-6
+    exact = parameter_shift_jacobian(ansatz, f, params_values=[theta])[0, 0]
+    ansatz.set_params_values([theta + h]); plus = f(ansatz)[0]
+    ansatz.set_params_values([theta - h]); minus = f(ansatz)[0]
+    assert exact == pytest.approx((plus - minus) / (2 * h), abs=1e-7)
+
+def test_spsa_jacobian_averages_to_the_true_jacobian(two_qubit_ansatz, exact_expectations):
+    theta = np.array([0.7, -1.3])
+    two_qubit_ansatz.set_params_values(theta)
+    f = lambda a: exact_expectations(a, ['Z0', 'Z1'])
+    J = np.mean([spsa_jacobian(two_qubit_ansatz, f, c=0.01, seed=s) for s in range(4000)], axis=0)
+    np.testing.assert_allclose(J, np.diag(-np.sin(theta)), atol=0.05)

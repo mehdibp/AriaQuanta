@@ -18,7 +18,7 @@ from AriaQuanta.qml.training.kernel_loss import kernel_target_alignment
 #   Is the kernel usable at all?
 #     kernel_concentration_scan   -- do the kernel values collapse to a constant as the system grows?
 #                                    (exponential concentration: Thanasilp et al., "Exponential
-#                                    concentration in quantum kernel methods", 2022)
+#                                    concentration in quantum kernel methods", arXiv 2022, Nat. Commun. 15, 5200 (2024))
 #     gram_matrix_statistics      -- one Gram matrix summarised (off-diagonal mean/variance/range)
 #     kernel_target_alignment     -- does it agree with the labels? (re-exported from qml.training)
 #
@@ -110,7 +110,7 @@ def kernel_concentration_statistics(kernel: QuantumKernel, X: np.ndarray, scan_v
 class KernelConcentrationScan:
     """
     Kernel statistics collected while one knob (`scan_name`: qubit count by default) is swept.
-    Exponential concentration (Thanasilp et al., 2022) is the regime where, for random data, the
+    Exponential concentration (Thanasilp et al., Nat. Commun. 15, 5200 (2024)) is the regime where, for random data, the
     off-diagonal kernel values concentrate around a constant with a variance that shrinks
     EXPONENTIALLY with the system size -- Var[k] ~ exp(-rate * n). Distinguishing two data points
     then needs exponentially many shots, and the Gram matrix of any training set approaches a

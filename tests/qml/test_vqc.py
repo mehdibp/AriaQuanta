@@ -85,10 +85,9 @@ def test_vqc_is_a_qnn_plus_training(multiclass_vqc, theta0):
     assert multiclass_vqc.qnn.num_of_iter_measure == 33
 
 def test_gradient_is_the_chain_rule_through_the_qnn_jacobian(multiclass_vqc, sample):
-    from AriaQuanta.qml.gradients import sample_jacobian
     label = 1
     raw = multiclass_vqc.qnn.forward_sample(sample)
-    D = sample_jacobian(multiclass_vqc.qnn, sample)                           # (K, P)
+    D = multiclass_vqc.backward(sample.reshape(1, -1))[0]                           # (K, P)
     p = multiclass_vqc.output_map.forward(raw)
     J = multiclass_vqc.output_map.jacobian(raw)                               # (K, K)
     g = multiclass_vqc.loss.gradient(p, np.array([label])).reshape(-1)        # (K,)

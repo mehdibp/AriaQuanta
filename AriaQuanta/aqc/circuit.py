@@ -185,8 +185,8 @@ class Circuit:
     def repeat(self, reps: int) -> "Circuit":
         """
         The circuit's gates `reps` times in a row (reps=0 gives an empty circuit).
-        On an Ansatz the copies SHARE parameters; note that parameter_shift_gradient is not exact
-        for a parameter used by several rotation gates.
+        On an Ansatz the copies SHARE parameters; parameter_shift_gradient handles
+        that gate by gate.
         """
         if not isinstance(reps, int) or isinstance(reps, bool) or reps < 0:
             raise ValueError("'reps' must be a non-negative int, got {!r}.".format(reps))

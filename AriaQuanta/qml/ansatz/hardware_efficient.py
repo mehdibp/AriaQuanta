@@ -45,8 +45,10 @@ class HardwareEfficientAnsatz(Ansatz):
 
         num_of_layers = reps + 1
         params_names = [
-            'theta_l{}_q{}_{}'.format(layer, q, name)
-            for layer in range(num_of_layers) for q in range(num_of_qubits) for name in rotations
+            r'\theta_{{l_{}q_{}{}_{}}}'.format(layer, q, name[1], idx)
+            for layer in range(num_of_layers)
+            for q in range(num_of_qubits)
+            for idx, name in enumerate(rotations)
         ]
         super().__init__(num_of_qubits, params_names)
 

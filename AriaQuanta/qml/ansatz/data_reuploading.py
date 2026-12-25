@@ -64,8 +64,10 @@ class DataReUploadingAnsatz(Ansatz):
             )
 
         params_names = [
-            'theta_l{}_q{}_{}'.format(layer, q, name)
-            for layer in range(self.num_of_layers) for q in range(n) for name in trainable_rotations
+            r'\theta_{{l_{}q_{}{}_{}}}'.format(layer, q, name[1], idx)
+            for layer in range(self.num_of_layers)
+            for q in range(n)
+            for idx, name in enumerate(trainable_rotations)
         ]
         input_names = ['x{}'.format(i) for i in range(n_features)]
         self.scale = scale                                  # must exist before set_input_values can run

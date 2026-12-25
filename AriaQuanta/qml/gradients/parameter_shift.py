@@ -19,8 +19,42 @@ from AriaQuanta.qml._shared import validate_parameter_shift, validate_parameter_
 # -------------------------------------------------------------------------------------------
 
 
+# Which rule is exact depends on the gate's generator, i.e. on the frequencies f(phi) contains:
+_FOUR_TERM_GATES = ('CRX', 'CRY', 'CRZ', 'CNRX', 'CNRY', 'CNRZ', 'RXY')    # frequencies 1/2 and 1
+_GATE_FREQUENCY  = {'Ruccsd': 2.0}                                          # every other gate: frequency 1
+
+
+def _needs_per_gate_rule(gates) -> bool:
+    # shifting the parameter itself is only exact if it drives ONE ordinary two-eigenvalue gate
+    return len(gates) > 1 or any(g.name in _FOUR_TERM_GATES or g.name in _GATE_FREQUENCY for g, _ in gates)
+
+
+def _gate_derivative(ansatz: Ansatz, evaluate_fn, gate, key: str, shift: float) -> np.ndarray:
+    # d f / d(gate angle), shifting only this gate (its angle is restored afterwards)
+    angle = getattr(gate, key)
+
+    def at(offset: float) -> np.ndarray:
+        setattr(gate, key, angle + offset)
+        gate.update_matrix()
+        return np.asarray(evaluate_fn(ansatz), dtype=float).reshape(-1)
+
+    try:
+        if gate.name in _FOUR_TERM_GATES:
+            plus  = (np.sqrt(2) + 1) / (4 * np.sqrt(2))
+            minus = (np.sqrt(2) - 1) / (4 * np.sqrt(2))
+            return plus * (at(np.pi/2) - at(-np.pi/2)) - minus * (at(3*np.pi/2) - at(-3*np.pi/2))
+
+        frequency = _GATE_FREQUENCY.get(gate.name, 1.0)
+        return frequency * (at(shift / frequency) - at(-shift / frequency)) / (2.0 * np.sin(shift))
+    finally:
+        setattr(gate, key, angle)
+        gate.update_matrix()
+
+
+# -------------------------------------------------------------------------------------------
 def parameter_shift_jacobian(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], Union[List[float], np.ndarray]],
-                            params_values: Optional[Union[List[float], np.ndarray]]=None, shift: float=np.pi/2) -> np.ndarray:
+                            params_values: Optional[Union[List[float], np.ndarray]]=None, shift: float=np.pi/2,
+                            indices: Optional[List[int]]=None) -> np.ndarray:
     """
     Jacobian J[k, i] = d(evaluate_fn_k)/d(θ_i) of a vector-valued readout f(θ) = (f_0, ..., f_{K-1})
     with respect to every trainable parameter in ansatz.params_names, by the parameter-shift rule:
@@ -37,7 +71,12 @@ def parameter_shift_jacobian(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], Uni
                     so K observables measured from the same circuit run cost no more than one.
     :param params_values: Point to differentiate at. Defaults to ansatz.params_values.
     :param shift: Shift amount in radians (not a multiple of π). Default π/2.
-    :return: Array of shape (K, len(ansatz.params_names)).
+    :param indices: Differentiate only these parameters (columns in this order). Default: all.
+
+    A parameter that drives several gates, or a controlled rotation, is handled gate by gate
+    (product rule, four-term rule for controlled rotations). For those, evaluate_fn must run a
+    circuit made of this ansatz's own gate objects; `shift` does not apply to the four-term rule.
+    :return: Array of shape (K, len(ansatz.params_names)) (or len(indices) columns).
     """
     if not isinstance(ansatz, Ansatz):      # checked first: base_values below reads ansatz.params_values
         raise TypeError("'ansatz' must be an Ansatz instance, got {}.".format(type(ansatz).__name__))
@@ -52,7 +91,15 @@ def parameter_shift_jacobian(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], Uni
 
     columns = []
     try:
-        for i in range(n):
+        for i in (range(n) if indices is None else indices):
+            gates = [(gate, key) for gate, key, index in ansatz.params_gates if index == i]
+            ansatz.set_params_values(base_values)
+
+            if _needs_per_gate_rule(gates):
+                columns.append(sum(gate.param_sign * _gate_derivative(ansatz, evaluate_fn, gate, key, shift)
+                                   for gate, key in gates))
+                continue
+
             plus_values = base_values.copy()
             plus_values[i] += shift
             ansatz.set_params_values(plus_values)
@@ -84,10 +131,8 @@ def parameter_shift_gradient(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], flo
 
         d<f>/dθ_i = ( f(θ_i + shift) - f(θ_i - shift) ) / (2 * sin(shift))
 
-    This is *exact* (not a finite-difference approximation) for every rotation gate
-    AriaQuanta ships -- RX/RY/RZ/P/CRX/CRY/CRZ/CNP/... (anything built on the
-    `_AxisRotationGate` pattern) -- because each has a generator with eigenvalues +/-1.
-    shift=π/2 (the default) is the standard, best-conditioned choice, since sin(π/2) = 1.
+    Exact (not a finite-difference approximation) for raw expectation values: see
+    parameter_shift_jacobian for how shared parameters and controlled rotations are handled.
 
     :param ansatz: Ansatz to differentiate. Its parameters are repeatedly overwritten via
                     set_params_values() during evaluation, and left bound to the point the

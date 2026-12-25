@@ -10,6 +10,7 @@ from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian, parse_pauli_string
 from AriaQuanta.qml._shared import PAULI_MATRIX
+from AriaQuanta.qml.gradients.parameter_shift import parameter_shift_jacobian
 
 
 # -------------------------------------------------------------------------------------------
@@ -338,17 +339,9 @@ def plot_barren_plateau(scans: Union[BarrenPlateauScan, Sequence[BarrenPlateauSc
 
 # validations / helpers ----------------------------------------------------------------------
 def _single_parameter_shift(ansatz: Ansatz, hamiltonian: Hamiltonian, base_values: np.ndarray, index: int) -> float:
-    # exact d<H>/d(theta_index) at base_values: ( f(theta + pi/2) - f(theta - pi/2) ) / 2.
-    # Same rule as AriaQuanta.qml.gradients.parameter_shift_gradient, restricted to one parameter
-    # (that function always differentiates all of them -- 2 * n_params evaluations -- which would
-    # make scans needlessly expensive when only a few parameters are inspected).
-    plus = base_values.copy();  plus[index] += np.pi / 2
-    minus = base_values.copy(); minus[index] -= np.pi / 2
-    ansatz.set_params_values(plus)
-    f_plus = exact_expectation(ansatz, hamiltonian)
-    ansatz.set_params_values(minus)
-    f_minus = exact_expectation(ansatz, hamiltonian)
-    return (f_plus - f_minus) / 2.0
+    # exact d<H>/d(theta_index) at base_values, one parameter only so scans stay cheap
+    return float(parameter_shift_jacobian(ansatz, lambda a: [exact_expectation(a, hamiltonian)],
+                                          params_values=base_values, indices=[index])[0, 0])
 
 def _resolve_param_indices(param_indices: Optional[Union[int, Sequence[int]]], n_params: int) -> List[int]:
     if param_indices is None:

@@ -6,7 +6,6 @@ from AriaQuanta.qml.gradients import (
     GRADIENT_METHOD_REGISTRY, GRADIENT_TRANSFORM_REGISTRY,
     register_gradient_method, register_gradient_transform,
     get_gradient_method, get_gradient_transform,
-    sample_jacobian,
 )
 from AriaQuanta.qml.gradients.spsa import spsa_perturbation_schedule
 from AriaQuanta.qml.models.vqc import VQC, SoftmaxOutputMap
@@ -41,8 +40,8 @@ def test_register_gradient_method_rejects_duplicate_names():
     with pytest.raises(ValueError):
         @register_gradient_method('spsa')
         class Another(GradientMethod):
-            def sample_gradient(self, model, output_map, loss, x, y_true):
-                return np.zeros(model.num_of_params), 0.0
+            def jacobian(self, ansatz, forward_fn):
+                return np.zeros((1, 1))
 
 def test_all_shipped_methods_are_registered_and_are_gradient_methods():
     assert {'parameter_shift', 'spsa'} <= set(GRADIENT_METHOD_REGISTRY)
@@ -60,7 +59,7 @@ def test_register_gradient_transform_rejects_duplicate_names():
     with pytest.raises(ValueError):
         @register_gradient_transform('natural_gradient')
         class Another(GradientTransform):
-            def __call__(self, gradient, model, X_batch):
+            def __call__(self, gradient, ansatz, state_fns):
                 return gradient
 
 def test_all_shipped_transforms_are_registered_and_are_gradient_transforms():
@@ -70,38 +69,36 @@ def test_all_shipped_transforms_are_registered_and_are_gradient_transforms():
 
 # the point of the design: a new method needs no change in VQC ----------------------------------------------------------
 def test_a_new_gradient_method_plugs_into_vqc_without_touching_it(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
-    class ConstantGradient(GradientMethod):
+    class OnesJacobian(GradientMethod):
         def __init__(self):
             self.batches = 0
             self.samples = 0
         def start_batch(self):
             self.batches += 1
-        def sample_gradient(self, model, output_map, loss, x, y_true):
+        def jacobian(self, ansatz, forward_fn):
             self.samples += 1
-            return np.full(model.num_of_params, 2.0), 0.5
+            return np.ones((3, len(ansatz.params_names)))
 
     X, y = toy_data
-    method = ConstantGradient()
+    method = OnesJacobian()
     vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, gradient_method=method)
-    theta = vqc.ansatz.params_values.copy()
     history = vqc.fit(X, y, epochs=2, batch_size=3, shuffle=False)
     assert method.batches == 2 * 2 and method.samples == 2 * 6                 # one start_batch per optimizer step, one call per sample
-    np.testing.assert_allclose(vqc.ansatz.params_values, theta - 4 * 0.1 * 2.0)  # 4 steps of lr * constant gradient
-    assert history['loss'] == [0.5, 0.5]
+    assert len(history['loss']) == 2 and np.all(np.isfinite(history['loss']))
 
-def test_parameter_shift_method_called_directly_equals_the_vqc_gradient(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
+def test_vqc_gradient_is_the_chain_rule_on_the_method_jacobian(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     X, y = toy_data
     vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables)
-    direct = ParameterShiftGradient().sample_gradient(vqc.qnn, vqc.output_map, vqc.loss, X[0], np.array([y[0]], dtype=float))
-    via_vqc = vqc._gradient_for_sample(X[0], y[0])
-    np.testing.assert_allclose(direct[0], via_vqc[0], atol=1e-14)
-    assert direct[1] == pytest.approx(via_vqc[1])
+    raw = vqc.qnn.forward_sample(X[0])
+    d_loss = vqc.loss.gradient(vqc.output_map.forward(raw), np.array([y[0]], dtype=float)).reshape(-1)
+    D = ParameterShiftGradient().jacobian(vqc.ansatz, lambda: vqc.qnn.forward_sample(X[0]))
+    np.testing.assert_allclose(vqc._gradient_for_sample(X[0], y[0])[0], d_loss @ vqc.output_map.jacobian(raw) @ D, atol=1e-14)
 
-def test_sample_jacobian_has_shape_outputs_by_params_and_leaves_weights_untouched(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
+def test_backward_has_shape_samples_by_outputs_by_params_and_leaves_weights_untouched(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     X, _ = toy_data
     vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables)
     theta = vqc.ansatz.params_values.copy()
-    assert sample_jacobian(vqc.qnn, X[0]).shape == (3, N * REPS)
+    assert vqc.backward(X[:2]).shape == (2, 3, N * REPS)
     np.testing.assert_allclose(vqc.ansatz.params_values, theta)
 
 
@@ -134,9 +131,9 @@ def test_spsa_perturbation_schedule_advances_once_per_batch(ry_cx_ansatz, ry_fea
 def test_transforms_are_applied_in_order_to_the_batch_gradient(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     class Scale(GradientTransform):
         def __init__(self, factor): self.factor = factor
-        def __call__(self, gradient, model, X_batch): return self.factor * gradient
+        def __call__(self, gradient, ansatz, state_fns): return self.factor * gradient
     class Shift(GradientTransform):
-        def __call__(self, gradient, model, X_batch): return gradient + 1.0
+        def __call__(self, gradient, ansatz, state_fns): return gradient + 1.0
 
     X, y = toy_data
     lr = 0.1
@@ -161,14 +158,16 @@ def test_transforms_can_be_given_by_registered_name(ry_cx_ansatz, ry_feature_map
     assert [type(t) for t in vqc.gradient_transforms] == [NaturalGradient, NaturalGradient]
     assert vqc.gradient_transforms[1].regularization == 0.5
 
-def test_transform_receives_the_batch_samples(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
+def test_transform_receives_one_state_fn_per_batch_sample(ry_cx_ansatz, ry_feature_map, three_observables, toy_data, exact_measurements):
     seen = []
     class Recorder(GradientTransform):
-        def __call__(self, gradient, model, X_batch):
-            seen.append(np.array(X_batch))
+        def __call__(self, gradient, ansatz, state_fns):
+            seen.append([np.array(f(ansatz)) for f in state_fns])
             return gradient
     X, y = toy_data
-    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, gradient_transform=Recorder())
+    vqc = make_vqc(ry_cx_ansatz, ry_feature_map, three_observables, gradient_transform=Recorder(),
+                   optimizer=GradientDescent(learning_rate=1e-12))
     vqc.fit(X, y, epochs=1, batch_size=4, shuffle=False)
-    assert [b.shape[0] for b in seen] == [4, 2]
-    np.testing.assert_allclose(np.concatenate(seen), X)
+    assert [len(b) for b in seen] == [4, 2]
+    for state, x in zip(seen[0] + seen[1], X):                     # each callable is bound to its own sample
+        np.testing.assert_allclose(state, vqc.qnn.build_circuit(x).run(), atol=1e-8)

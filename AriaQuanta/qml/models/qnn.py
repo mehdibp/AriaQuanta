@@ -4,13 +4,15 @@ from AriaQuanta._utils import np
 from AriaQuanta.aqc.circuit import Circuit
 from AriaQuanta.aqc.ansatz import Ansatz
 from AriaQuanta.aqc.hamiltonian import Hamiltonian
+from AriaQuanta.aqc.visualization import CircuitVisualizer
 from AriaQuanta.algorithms.eigen_solver import find_expectation_value
 from AriaQuanta.qml._shared import validate_X
+from AriaQuanta.qml.gradients import GradientMethod, resolve_gradient_method
 
 
 # -------------------------------------------------------------------------------------------
 # Quantum Neural Network -- the "model" half of AriaQuanta.qml.models, with no notion of a
-# loss, an optimizer, a gradient or training. Same role (and same layering) as Qiskit Machine
+# loss, an optimizer or training. Same role (and same layering) as Qiskit Machine
 # Learning's EstimatorQNN versus its NeuralNetworkClassifier / VQC:
 #
 #   QNN  (this file)  -- a function  (x, weights) -> K expectation values. Nothing else.
@@ -19,10 +21,8 @@ from AriaQuanta.qml._shared import validate_X
 #
 #   feature_map(x) + ansatz  -> circuit  -> K observables  -> raw outputs  (K,)
 #
-# Gradients are NOT part of the model. Everything about differentiating it lives in
-# AriaQuanta.qml.gradients, which only needs the small DifferentiableModel interface
-# (qml.gradients.base): `ansatz`, `forward_sample(x)` and `build_circuit(x)` -- all public here.
-# So the dependency is one-directional:   models (QNN, VQC)  -->  gradients  -->  aqc.
+# backward() is a convenience: the gradient math itself lives in AriaQuanta.qml.gradients, which
+# knows nothing about models. So the dependency is one-directional:  models -->  gradients  -->  aqc.
 #
 # The weights live in the ansatz (ansatz.params_values), as everywhere in AriaQuanta -- unlike
 # Qiskit, where weights are passed to forward() on every call. QNN.set_params_values() binds them.
@@ -57,14 +57,17 @@ class QNN:
                     something at construction.
     :param random_state: Seeds the default random initial_params draw. Ignored if
                     initial_params is given explicitly.
+    :param gradient_method: How backward() differentiates: a GradientMethod instance or registered
+                    name ('parameter_shift' (default), 'spsa').
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
-                 observable: Union[Hamiltonian, Sequence[Hamiltonian]], num_of_iter_measure: int = 200,
-                 initial_params: Optional[Union[List[float], np.ndarray]] = None,
-                 random_state: Optional[int] = None) -> None:
+                 observable: Union[Hamiltonian, Sequence[Hamiltonian]], num_of_iter_measure: int=200,
+                 gradient_method: Union[str, GradientMethod]='parameter_shift',
+                 initial_params: Optional[Union[List[float], np.ndarray]]=None, random_state: Optional[int]=None) -> None:
 
         self._check_init(feature_map, ansatz, observable, num_of_iter_measure)
 
+        self.gradient_method = resolve_gradient_method(gradient_method)
         self.feature_map = feature_map
         self.ansatz = ansatz
         self.observable = observable
@@ -101,6 +104,32 @@ class QNN:
         term_values = np.array([per_term[p] for p in self._readout_paulis], dtype=float)
         return self._readout_coefs @ term_values
 
+    def backward(self, X: np.ndarray) -> np.ndarray:
+        """
+        d(forward)/d(weights) for every sample, obtained by self.gradient_method. Shape (n_samples, K, P).
+        Exact with 'parameter_shift', a noisy estimate with 'spsa'. The weights are left unchanged.
+        """
+        X = validate_X(X)
+        return np.stack([self.gradient_method.jacobian(self.ansatz, lambda x=x: self.forward_sample(x)) for x in X])
+
+    # ------------------------------------------------------------
+    def circuit(self, x: Optional[np.ndarray] = None) -> Circuit:
+        """
+        A copy of the model's circuit (feature map + ansatz) for the sample x, at the current weights.
+        x may be omitted only when feature_map is None (the ansatz is then the whole circuit).
+        """
+        if x is None:
+            if self.feature_map is not None:
+                raise ValueError("The circuit depends on the data through feature_map -- pass a sample: circuit(x).")
+            return self.ansatz.copy()
+        return self.build_circuit(x).copy()
+
+    def draw(self, x: Optional[np.ndarray] = None, style: Optional[dict] = None,
+             save_path: Optional[str] = None, show: bool = True):
+        """Draws circuit(x). Returns (fig, ax)."""
+        return CircuitVisualizer(self.circuit(x), style=style).visualize(save_path=save_path, show=show)
+
+    # ------------------------------------------------------------
     def build_circuit(self, x: np.ndarray) -> Circuit:
         """The full circuit (feature map + ansatz) prepared for ONE sample. Public: qml.gradients uses it."""
         ansatz = self.ansatz

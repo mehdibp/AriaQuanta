@@ -8,7 +8,7 @@ from AriaQuanta.aqc.hamiltonian import Hamiltonian
 from AriaQuanta.qml.training.loss import Loss
 from AriaQuanta.qml.training.optimizer import Optimizer
 from AriaQuanta.qml.models.qnn import QNN
-from AriaQuanta.qml.gradients import GradientMethod, GradientTransform, resolve_gradient_method, resolve_gradient_transforms
+from AriaQuanta.qml.gradients import GradientMethod, GradientTransform, resolve_gradient_transforms
 from AriaQuanta.qml.models.persistence import save_params, load_params, read_params
 from AriaQuanta.qml._shared import validate_X, validate_y
 
@@ -150,8 +150,7 @@ class VQC:
                     K Hamiltonians for a model with K outputs (one per class for a classifier,
                     one per target for a multi-output regressor). With a single Hamiltonian
                     predict()/predict_raw() return shape (n_samples,); with a list, (n_samples, K).
-    :param loss: A Loss instance. Must implement gradient() to be used with fit() together with
-                    the 'parameter_shift' method -- predict()/evaluate() work with any Loss.
+    :param loss: A Loss instance. Must implement gradient() to be used with fit() -- predict()/evaluate() work with any Loss.
     :param optimizer: An Optimizer instance driving the parameter updates.
     :param num_of_iter_measure: Measurement shots per expectation-value estimate.
     :param output_map: Maps the raw observable expectation(s) onto the loss's expected scale.
@@ -162,10 +161,9 @@ class VQC:
                     uniform-random draw in [-pi, pi) (seeded by random_state).
     :param random_state: Seeds the default random initial_params draw. Ignored if
                     initial_params is given explicitly.
-    :param gradient_method: How fit() obtains d(loss)/d(theta) for one sample: a GradientMethod instance, or the name of a
-                    registered one ('parameter_shift' (default) -- exact chain rule, needs a Loss with gradient();
-                    'spsa' -- noisy 3-evaluations-per-sample estimate of the full loss's gradient). To configure a method,
-                    pass an instance, e.g. SPSAGradient(c=0.1, seed=0). See AriaQuanta.qml.gradients.
+    :param gradient_method: How d(raw outputs)/d(theta) is obtained, in fit() and backward(): a GradientMethod instance, or the
+                    name of a registered one ('parameter_shift' (default) -- exact; 'spsa' -- noisy, 2 evaluations per sample
+                    whatever the number of weights). To configure a method, pass an instance, e.g. SPSAGradient(c=0.1, seed=0).
     :param gradient_transform: Optional GradientTransform, registered name, or list of them (applied in order), reshaping
                     every batch gradient before it reaches the optimizer, e.g. 'natural_gradient' or NaturalGradient(regularization=1e-3).
     """
@@ -177,11 +175,10 @@ class VQC:
                  gradient_transform: Optional[Union[str, GradientTransform, Sequence[Union[str, GradientTransform]]]] = None) -> None:
 
         self._check_init(loss, optimizer, output_map)
-        self.gradient_method = resolve_gradient_method(gradient_method)
         self.gradient_transforms: List[GradientTransform] = resolve_gradient_transforms(gradient_transform)
 
         self.qnn = QNN(feature_map, ansatz, observable, num_of_iter_measure=num_of_iter_measure,
-                       initial_params=initial_params, random_state=random_state)
+                       initial_params=initial_params, random_state=random_state, gradient_method=gradient_method)
         self.loss = loss
         self.optimizer = optimizer
         self.output_map = output_map if output_map is not None else IdentityOutputMap()
@@ -226,7 +223,23 @@ class VQC:
     def _gradient_for_sample(self, x: np.ndarray, y_true: np.ndarray) -> Tuple[np.ndarray, float]:
         """d(loss)/d(theta) for one sample, via self.gradient_method. Returns (gradient, loss_value)"""
         y_true = np.atleast_1d(np.asarray(y_true, dtype=float))      # one sample's target: (1,) for a scalar/label, (K,) for one-hot/multi-output
-        return self.gradient_method.sample_gradient(self.qnn, self.output_map, self.loss, x, y_true)
+        def forward_fn() -> np.ndarray:
+            return self.qnn.forward_sample(x)
+
+        raw = forward_fn()                                                  # (K,)
+        output = self.output_map.forward(raw)                               # (K,)
+        loss_value = float(self.loss(output, y_true))
+
+        # chain rule: d(loss)/d(theta) = d(loss)/d(output) @ d(output)/d(raw) @ d(raw)/d(theta)
+        try:
+            d_loss = np.asarray(self.loss.gradient(output, y_true), dtype=float).reshape(-1)          # (K,)
+        except NotImplementedError:
+            raise NotImplementedError("{} does not implement gradient(), which fit() needs for the chain rule."
+                                      .format(type(self.loss).__name__))
+        d_output = self.output_map.jacobian(raw)                            # (K, K)
+        d_raw = self.gradient_method.jacobian(self.ansatz, forward_fn)      # (K, P)
+
+        return d_loss @ d_output @ d_raw, loss_value
 
     # ------------------------------------------------------------
     def fit(self, X: np.ndarray, y: np.ndarray, epochs: int = 50, batch_size: Optional[int] = None,
@@ -295,7 +308,9 @@ class VQC:
 
                 batch_grad = np.mean(grads, axis=0)
                 for transform in self.gradient_transforms:
-                    batch_grad = transform(batch_grad, self.qnn, X[batch_idx])
+                    # x=x: bind each sample now, not when the callable runs
+                    state_fns = [lambda _ansatz, x=x: self.qnn.build_circuit(x).run() for x in X[batch_idx]]
+                    batch_grad = transform(batch_grad, self.ansatz, state_fns)
                 new_params = self.optimizer.step(self.ansatz.params_values, batch_grad)
                 self.ansatz.set_params_values(new_params)
                 epoch_losses.extend(losses)
@@ -330,7 +345,23 @@ class VQC:
         return loaded
 
 
+    # ------------------------------------------------------------
+    def backward(self, X: np.ndarray) -> np.ndarray:
+        """d(raw outputs)/d(weights), shape (n_samples, K, P) -- see QNN.backward."""
+        return self.qnn.backward(X)
+
+    def circuit(self, x: Optional[np.ndarray] = None) -> Circuit:
+        """See QNN.circuit."""
+        return self.qnn.circuit(x)
+
+    def draw(self, x: Optional[np.ndarray] = None, **kwargs):
+        """See QNN.draw."""
+        return self.qnn.draw(x, **kwargs)
+
     # shortcuts to the QNN ----------------------------------------
+    @property
+    def gradient_method(self) -> GradientMethod:
+        return self.qnn.gradient_method
     @property
     def feature_map(self): 
         return self.qnn.feature_map

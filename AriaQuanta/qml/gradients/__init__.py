@@ -2,18 +2,16 @@
 #
 # Same idea as qml.training (loss.py / optimizer.py):
 #   base.py             -- GradientMethod / GradientTransform interfaces, registries, get_*/resolve_*
-#   methods.py          -- every registered plug-in in one place:
+#   gradients.py        -- every registered plug-in in one place:
 #                          'parameter_shift', 'spsa' (methods), 'natural_gradient' (transform)
 #   parameter_shift.py  -- generic estimators the plug-ins are built on (also usable on their own,
 #   spsa.py                e.g. by VQE/QAOA): no models, no registries
 #   natural_gradient.py
 #   state_derivative.py -- exact |d_i psi> of a circuit's state (shared by the metric above and by
 #                          the exact Gram-matrix gradient of qml.kernels.TrainableFidelityQuantumKernel)
-# Importing methods.py is what registers them.
+# Importing gradients.py is what registers them.
 
 from .base import (
-    DifferentiableModel,
-
     GradientMethod,
     GRADIENT_METHOD_REGISTRY,
     register_gradient_method,
@@ -35,6 +33,7 @@ from .parameter_shift import (
 
 from .spsa import (
     spsa_gradient,
+    spsa_jacobian,
     spsa_perturbation_schedule,
 )
 
@@ -51,6 +50,4 @@ from .gradients import (
     ParameterShiftGradient,
     SPSAGradient,
     NaturalGradient,
-    sample_jacobian,
-    sample_metric,
 )
