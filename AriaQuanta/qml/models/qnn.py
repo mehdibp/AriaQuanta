@@ -50,7 +50,7 @@ class QNN:
     :param observable: Hamiltonian whose expectation value is the output, e.g.
                     Hamiltonian([('Z0', 1.0)]) -- OR a list of K Hamiltonians for K outputs.
                     forward() always returns the K axis (K = 1 for a single Hamiltonian).
-    :param num_of_iter_measure: Measurement shots per expectation-value estimate.
+    :param num_of_iter_measure: Measurement shots per expectation-value estimate, or None for exact values (no shot noise).
     :param initial_params: Starting weights for the ansatz. Defaults to a uniform-random draw in
                     [-pi, pi) (seeded by random_state) -- an ansatz's gates are symbolic (unbound)
                     until set_params_values() is called at least once, so QNN always binds
@@ -61,7 +61,7 @@ class QNN:
                     name ('parameter_shift' (default), 'spsa').
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
-                 observable: Union[Hamiltonian, Sequence[Hamiltonian]], num_of_iter_measure: int=200,
+                 observable: Union[Hamiltonian, Sequence[Hamiltonian]], num_of_iter_measure: Optional[int]=200,
                  gradient_method: Union[str, GradientMethod]='parameter_shift',
                  initial_params: Optional[Union[List[float], np.ndarray]]=None, random_state: Optional[int]=None) -> None:
 
@@ -202,9 +202,10 @@ class QNN:
             pass
         else:
             raise TypeError("'observable' must be a Hamiltonian or a non-empty list of Hamiltonians, got {}.".format(type(observable).__name__))
-        if not isinstance(num_of_iter_measure, int) or isinstance(num_of_iter_measure, bool):
-            raise TypeError("'num_of_iter_measure' must be an int, got {}.".format(type(num_of_iter_measure).__name__))
-        if num_of_iter_measure < 1:
-            raise ValueError("'num_of_iter_measure' must be at least 1, got {}.".format(num_of_iter_measure))
+        if num_of_iter_measure is not None:        # None = exact expectation values
+            if not isinstance(num_of_iter_measure, int) or isinstance(num_of_iter_measure, bool):
+                raise TypeError("'num_of_iter_measure' must be an int or None, got {}.".format(type(num_of_iter_measure).__name__))
+            if num_of_iter_measure < 1:
+                raise ValueError("'num_of_iter_measure' must be at least 1, got {}.".format(num_of_iter_measure))
 
 

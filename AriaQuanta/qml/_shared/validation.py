@@ -76,9 +76,11 @@ def validate_parameter_shift(ansatz: Ansatz, evaluate_fn: Callable[[Ansatz], flo
         )
 
 # ------------------------------------------------------------
-def validate_parameter_shift_expectation(hamiltonian, num_of_iter_measure: int) -> None:
+def validate_parameter_shift_expectation(hamiltonian, num_of_iter_measure) -> None:
     if not isinstance(hamiltonian, Hamiltonian):
         raise TypeError("'hamiltonian' must be a Hamiltonian instance, got {}.".format(type(hamiltonian).__name__))
+    if num_of_iter_measure is None:             # exact expectation values
+        return
     if not isinstance(num_of_iter_measure, int) or isinstance(num_of_iter_measure, bool):
         raise TypeError("'num_of_iter_measure' must be an int, got {}.".format(type(num_of_iter_measure).__name__))
     if num_of_iter_measure < 1:

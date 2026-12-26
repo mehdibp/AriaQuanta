@@ -338,6 +338,14 @@ class Circuit:
         return [g for g in self.gates if not getattr(g, 'is_directive', False)]
 
     @property
+    def is_deterministic(self) -> bool:
+        """
+        True if every run() gives the same final state: only gates and barriers, no measurement,
+        classical control or noise channel. Such a circuit needs to be run once, whatever the number of shots.
+        """
+        return all(isinstance(g, (GateBase, Barrier)) for g in self.gates)
+
+    @property
     def size(self) -> int:
         return len(self.operations)
 

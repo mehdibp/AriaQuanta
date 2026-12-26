@@ -39,16 +39,22 @@ class Simulator:
 
         run_one_shot = functools.partial(self._run_one_shot, circuit, density)
         
+        # Every shot of such a circuit ends in the same state, so run it once. (Result.count() still draws each
+        # shot from that state.) Density-matrix runs have no random step at all: noise is applied as Kraus sums.
+        if density or circuit.is_deterministic:
+            state, values = run_one_shot(0)
+            state_all = [state.copy() for _ in range(iterations)]
+            if density:
+                return ResultDensity(state_all)
+            return Result(state_all, circuit.num_of_qubits, circuit.num_of_ancilla, [dict(values) for _ in range(iterations)])
+        
         with concurrent.futures.ThreadPoolExecutor(max_workers=num_nodes) as executor:
             results_iter: Iterator[Tuple[np.ndarray, Dict[str, str]]] = executor.map(run_one_shot, range(iterations))
             if show_progress:
                 results_iter = _with_progress(results_iter, total=iterations)
             state_all, measurequbit_values_all = zip(*results_iter)
 
-        if density:
-            return ResultDensity(list(state_all))
-        else:
-            return Result(list(state_all), circuit.num_of_qubits, circuit.num_of_ancilla, list(measurequbit_values_all))
+        return Result(list(state_all), circuit.num_of_qubits, circuit.num_of_ancilla, list(measurequbit_values_all))
 
     # ------------------------------------------------------------
     @staticmethod

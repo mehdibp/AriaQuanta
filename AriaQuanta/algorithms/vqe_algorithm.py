@@ -9,7 +9,7 @@ from scipy.optimize import minimize, OptimizeResult
 
 # -------------------------------------------------------------------------------------------
 class VQE(): #, threshold, params_dict):
-    def __init__(self, ansatz: Ansatz, hamiltonian: Hamiltonian, num_of_iter_measure: int,
+    def __init__(self, ansatz: Ansatz, hamiltonian: Hamiltonian, num_of_iter_measure: Optional[int],
                 initial_values: Union[List[float], np.ndarray], optimizer: str='COBYLA') -> None:
         """
         Variational Quantum Eigensolver: finds the parameter values that minimize
@@ -17,7 +17,7 @@ class VQE(): #, threshold, params_dict):
 
         :param ansatz: Parametrized Ansatz whose parameters will be optimized.
         :param hamiltonian: Hamiltonian whose expectation value is minimized.
-        :param num_of_iter_measure: Number of measurement shots per cost-function evaluation.
+        :param num_of_iter_measure: Number of measurement shots per cost-function evaluation, or None for exact values.
         :param initial_values: Starting parameter values, in the order of ansatz.params_names.
         :param optimizer: scipy.optimize.minimize method name (default 'COBYLA').
         """
@@ -89,10 +89,11 @@ class VQE(): #, threshold, params_dict):
             raise TypeError("'ansatz' must be an Ansatz instance, got {}.".format(type(ansatz).__name__))
         if not isinstance(hamiltonian, Hamiltonian):
             raise TypeError("'hamiltonian' must be a Hamiltonian instance, got {}.".format(type(hamiltonian).__name__))
-        if not isinstance(num_of_iter_measure, int) or isinstance(num_of_iter_measure, bool):
-            raise TypeError("'num_of_iter_measure' must be an int, got {}.".format(type(num_of_iter_measure).__name__))
-        if num_of_iter_measure < 1:
-            raise ValueError("'num_of_iter_measure' must be at least 1, got {}.".format(num_of_iter_measure))
+        if num_of_iter_measure is not None:        # None = exact expectation values
+            if not isinstance(num_of_iter_measure, int) or isinstance(num_of_iter_measure, bool):
+                raise TypeError("'num_of_iter_measure' must be an int or None, got {}.".format(type(num_of_iter_measure).__name__))
+            if num_of_iter_measure < 1:
+                raise ValueError("'num_of_iter_measure' must be at least 1, got {}.".format(num_of_iter_measure))
         if initial_values.size != len(ansatz.params_names):
             raise ValueError( "'initial_values' must have length {} (= number of ansatz parameters), got {}.".format(len(ansatz.params_names), initial_values.size) )
         if not isinstance(optimizer, str) or not optimizer:

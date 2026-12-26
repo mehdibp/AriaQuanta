@@ -152,7 +152,7 @@ class VQC:
                     predict()/predict_raw() return shape (n_samples,); with a list, (n_samples, K).
     :param loss: A Loss instance. Must implement gradient() to be used with fit() -- predict()/evaluate() work with any Loss.
     :param optimizer: An Optimizer instance driving the parameter updates.
-    :param num_of_iter_measure: Measurement shots per expectation-value estimate.
+    :param num_of_iter_measure: Measurement shots per expectation-value estimate, or None for exact values (no shot noise).
     :param output_map: Maps the raw observable expectation(s) onto the loss's expected scale.
                     Defaults to IdentityOutputMap; use ZToProbabilityOutputMap with a binary
                     cross-entropy loss, SoftmaxOutputMap (K >= 2 observables) with
@@ -169,7 +169,7 @@ class VQC:
     """
     def __init__(self, feature_map: Optional[Callable[[np.ndarray], Circuit]], ansatz: Ansatz,
                  observable: Union[Hamiltonian, Sequence[Hamiltonian]], loss: Loss, optimizer: Optimizer,
-                 num_of_iter_measure: int = 200, output_map: Optional[OutputMap] = None,
+                 num_of_iter_measure: Optional[int] = 200, output_map: Optional[OutputMap] = None,
                  initial_params: Optional[Union[List[float], np.ndarray]] = None,
                  random_state: Optional[int] = None, gradient_method: Union[str, GradientMethod] = 'parameter_shift',
                  gradient_transform: Optional[Union[str, GradientTransform, Sequence[Union[str, GradientTransform]]]] = None) -> None:
@@ -347,15 +347,12 @@ class VQC:
 
     # ------------------------------------------------------------
     def backward(self, X: np.ndarray) -> np.ndarray:
-        """d(raw outputs)/d(weights), shape (n_samples, K, P) -- see QNN.backward."""
         return self.qnn.backward(X)
 
     def circuit(self, x: Optional[np.ndarray] = None) -> Circuit:
-        """See QNN.circuit."""
         return self.qnn.circuit(x)
 
     def draw(self, x: Optional[np.ndarray] = None, **kwargs):
-        """See QNN.draw."""
         return self.qnn.draw(x, **kwargs)
 
     # shortcuts to the QNN ----------------------------------------
